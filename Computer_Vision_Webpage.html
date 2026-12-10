@@ -466,7 +466,7 @@
      About this website
     </h2>
     <p class="desc">
-     A collection of small computer vision examples based on Dr. Lynn Abbott’s lecture notes. The photos include cats, a course-provided photograph of Durham Hall, and simple test patterns. The Python examples show the main idea of each algorithm; the sliders run directly in the browser. The experiments through template matching retain the original browser implementations. From Harris corner detection onward, the browser algorithms follow the Python examples more closely. Feature extraction uses a self-contained SIFT-style approximation; the Python examples use OpenCV SIFT. The stitching and RANSAC experiments estimate a homography from feature correspondences.
+     A collection of small computer vision examples based on Dr. Lynn Abbott’s lecture notes. The photos include cats, a course-provided photograph of Durham Hall, and simple test patterns. The interactive experiments cover image processing, feature detection and description, feature matching, geometric transformations and robust model estimation. Use the sliders to explore how each parameter affects the results. The feature matching experiments use simplified local gradient descriptors, while stitching and RANSAC use feature correspondences to estimate a homography. Each topic includes a Python example for further study.
     </p>
    </section>
   </main>
@@ -1007,7 +1007,7 @@
                 if(Math.min(...arc)>p.t||Math.max(...arc)<-p.t){points.push({dot:[c,r,2]});break;}
             }
         }
-        return result([view('FAST corner candidates',im,points)],`${points.length} candidates; no extra non-maximum suppression, as in Python.`);
+        return result([view('FAST corner candidates',im,points)],`${points.length} candidates; no extra non-maximum suppression.`);
     }
 
     function brief(im,p,src,second) {
@@ -1097,7 +1097,7 @@ Hamming distance: ${distance}`;
             const x=c*80+40,y=r*80+40;marks.push({line:[x,y,x+25*Math.cos(angle),y+25*Math.sin(angle)]});
             if(c)marks.push({line:[c*80,r*80,c*80,(r+1)*80]});if(r)marks.push({line:[c*80,r*80,(c+1)*80,r*80]});
         }
-        return result([view('Selected patch location',im,[{rect:[cx-8,cy-8,16,16]}]),view('Dominant direction in each cell',big,marks),{label:'128 normalized histogram values',plot:descriptor}],`Descriptor length: ${descriptor.length}; 16 cells × 8 directions. This is the supplied SIFT-style patch descriptor.`);
+        return result([view('Selected patch location',im,[{rect:[cx-8,cy-8,16,16]}]),view('Dominant direction in each cell',big,marks),{label:'128 normalized histogram values',plot:descriptor}],`Descriptor length: ${descriptor.length}; 16 cells × 8 directions. A normalized local gradient descriptor.`);
     }
     // Feature extraction and projective geometry shared by the last three demos.
     // OpenCV SIFT is not included: use local gradient histograms (128 values) and
@@ -1555,10 +1555,10 @@ Hamming distance: ${distance}`;
             group: "Finding and matching features",
             title: "Harris corner detector",
             pages: "327–350",
-            description: "Put a little window over an image and nudge it around. A flat patch barely changes. An edge changes mostly in one direction. A corner changes in two directions, which makes it much easier to locate again. Harris uses gradient products to measure this idea.",
+            description: "A corner is a point where image intensity changes strongly in two different directions. Corners are useful because they can often be located again in another image of the same scene. Harris detects them by measuring how much a small neighborhood changes when it is shifted.",
             formula: "M = [ΣIx², ΣIxIy; ΣIxIy, ΣIy²]; lecture score = det(M)/trace(M)",
-            tryIt: "Lower the threshold to find more corners. Too low, and suddenly everything wants to be a corner.",
-            teach: "<h3>From gradients to corners</h3><p>Shift a small window: flat areas change little in every direction; edges change primarily across the edge; corners change strongly in both directions. Calculate Gx and Gy, square them and multiply them together, then smooth each product with a Gaussian. These three numbers form a 2 × 2 matrix at each pixel.</p><table><tr><td>Σ Gx²</td><td>Σ Gx Gy</td></tr><tr><td>Σ Gx Gy</td><td>Σ Gy²</td></tr></table><p>Two small eigenvalues indicate flatness, one large and one small indicate an edge, and two large eigenvalues indicate a corner. Threshold the response and keep local maxima so one corner does not produce many detections.</p>",
+            tryIt: "Increase the response threshold to remove weak corners, then compare the three corner scores.",
+            teach: "<h3>How a corner is detected</h3><p>Imagine moving a small window across a photograph. On a flat wall, the window changes very little. Along a straight edge, moving across the edge changes the intensities, but moving along it does not. At a corner, movement in either direction changes the intensities.</p><p>Calculate the horizontal and vertical gradients Gx and Gy, form their squares and product, and smooth those quantities with a Gaussian. The resulting matrix M describes the intensity changes around each pixel.</p><table><tr><td>Σ Gx²</td><td>Σ Gx Gy</td></tr><tr><td>Σ Gx Gy</td><td>Σ Gy²</td></tr></table><p>Two small eigenvalues indicate a flat region, one large eigenvalue indicates an edge, and two large eigenvalues indicate a corner. Classical Harris combines these measurements using R = det(M) − k trace(M)². The other score options use the smaller eigenvalue or determinant divided by trace. Thresholding removes weak responses, and local maximum selection avoids marking every neighboring pixel as a separate corner.</p><h3>Effect of the controls</h3><p>Integration sigma changes the neighborhood over which gradients are combined. The parameter k affects only the classical Harris score; increasing it generally penalizes edge-like responses more strongly. Increasing the response threshold retains only stronger peaks. Compare the response image with the marked corners.</p>",
             controls: [
                 {"key": "method", "label": "Corner score", "options": ["Lecture det/trace", "Minimum eigenvalue", "Classical Harris"], "value": "Classical Harris"},
                 {"key": "sigma", "label": "Integration sigma", "min": 0.5, "max": 4, "step": 0.1, "value": 1},
@@ -1572,9 +1572,10 @@ Hamming distance: ${distance}`;
             group: "Finding and matching features",
             title: "Difference of Gaussians / blob response",
             pages: "351–377",
-            description: "Blur the picture twice, once a little and once more. Subtract the results. Some round structures suddenly stand out because they match the scale of the two blurs. Change the blur and different sized blobs respond.",
+            description: "A blob is a small region that stands out from its surroundings, such as a dark spot on a light surface. Difference of Gaussians (DoG) highlights structures at a selected spatial scale by comparing two differently blurred versions of an image.",
             formula: "DoG = Gσ * I − Gkσ * I",
-            tryIt: "Change sigma and observe which sizes of features produce stronger responses.",
+            tryIt: "Increase sigma to examine larger structures and adjust the peak threshold to compare strong and weak responses.",
+            teach: "<h3>Why subtract two blurred images?</h3><p>A Gaussian blur suppresses fine details. A stronger blur removes even larger details. Subtracting the two results emphasizes structures that are present at one scale but reduced at the other. Taking the absolute difference highlights both light and dark structures. Local peaks in this response are marked as possible blob locations.</p><h3>Effect of the controls</h3><p>Sigma determines the first blur scale; larger sigma generally emphasizes larger structures. The scale ratio determines how much stronger the second blur is. The peak threshold sets the minimum response relative to the strongest response. Increasing it generally reduces the number of candidates. This demonstration finds peaks at one selected scale rather than searching an entire scale space.</p>",
             controls: [
                 {"key": "sigma", "label": "Sigma", "min": 0.6, "max": 6, "step": 0.2, "value": 2},
                 {"key": "ratio", "label": "Scale ratio", "min": 1.2, "max": 2.5, "step": 0.1, "value": 1.6},
@@ -1587,10 +1588,10 @@ Hamming distance: ${distance}`;
             group: "Finding and matching features",
             title: "FAST corner detection",
             pages: "393–397",
-            description: "Look at a ring of 16 pixels around a center pixel. If a long enough run of neighbors is all brighter or all darker than the center, we call it a corner candidate. No eigenvalues needed for this one.",
+            description: "FAST (Features from Accelerated Segment Test) detects corner candidates through simple comparisons of pixel intensities. It checks a small circular neighborhood rather than computing image derivatives or eigenvalues.",
             formula: "A consecutive arc of n ring pixels exceeds center ± threshold.",
-            tryIt: "Raise the brightness threshold or arc length to make the detector more selective.",
-            teach: "<h3>The 16-pixel ring</h3><table><tr><td></td><td></td><td>1</td><td>2</td><td>3</td><td></td><td></td></tr><tr><td></td><td>16</td><td></td><td></td><td></td><td>4</td><td></td></tr><tr><td>15</td><td></td><td></td><td></td><td></td><td></td><td>5</td></tr><tr><td>14</td><td></td><td></td><td>P</td><td></td><td></td><td>6</td></tr><tr><td>13</td><td></td><td></td><td></td><td></td><td></td><td>7</td></tr><tr><td></td><td>12</td><td></td><td></td><td></td><td>8</td><td></td></tr><tr><td></td><td></td><td>11</td><td>10</td><td>9</td><td></td><td></td></tr></table><p>Compare each ring pixel to P. If a contiguous arc has at least the chosen number of pixels all brighter than P + threshold, or all darker than P − threshold, mark a candidate. The circle wraps around. This direct test is not a trained decision tree.</p>",
+            tryIt: "Increase the intensity threshold or required consecutive arc length to make corner detection stricter.",
+            teach: "<h3>The 16-pixel ring</h3><table><tr><td></td><td></td><td>1</td><td>2</td><td>3</td><td></td><td></td></tr><tr><td></td><td>16</td><td></td><td></td><td></td><td>4</td><td></td></tr><tr><td>15</td><td></td><td></td><td></td><td></td><td></td><td>5</td></tr><tr><td>14</td><td></td><td></td><td>P</td><td></td><td></td><td>6</td></tr><tr><td>13</td><td></td><td></td><td></td><td></td><td></td><td>7</td></tr><tr><td></td><td>12</td><td></td><td></td><td></td><td>8</td><td></td></tr><tr><td></td><td></td><td>11</td><td>10</td><td>9</td><td></td><td></td></tr></table><p>Compare each ring pixel to P. If a contiguous arc has at least the chosen number of pixels all brighter than P + threshold, or all darker than P − threshold, mark a candidate. The circle wraps around, so an arc can begin near the end of the sequence and continue at the beginning. FAST is designed to identify distinctive points quickly. This direct segment test marks candidates without an additional step to select only the strongest nearby response.</p><h3>Effect of the controls</h3><p>Increasing the intensity threshold requires a greater difference between the center and ring pixels. Increasing the consecutive pixel count requires a longer uninterrupted bright or dark arc. Both make the detector more selective.</p>",
             controls: [
                 {"key": "t", "label": "Intensity threshold", "min": 5, "max": 100, "step": 1, "value": 25},
                 {"key": "arc", "label": "Consecutive pixels", "min": 9, "max": 16, "step": 1, "value": 12},
@@ -1602,10 +1603,10 @@ Hamming distance: ${distance}`;
             group: "Finding and matching features",
             title: "BRIEF descriptor and Hamming distance",
             pages: "398–402, 423–428",
-            description: "Compare 64 fixed random pairs of pixels in two smoothed images, as in the supplied Python code. Count the bits that differ. This is a whole-image BRIEF-style illustration rather than a local keypoint descriptor.",
+            description: "BRIEF (Binary Robust Independent Elementary Features) represents image appearance as a sequence of binary values. Instead of storing every intensity, it records which pixel is brighter in each selected pair. These compact descriptors can be compared quickly.",
             formula: "bit = 1 if I(a) < I(b); Hamming = number of unequal bits",
-            tryIt: "Upload a second photo, or change the synthetic shift. Compare the binary strips and Hamming distance.",
-            teach: "<h3>Binary comparisons</h3><p>For every pair, write 1 if the first pixel is darker, otherwise 0. Use the same 64 pairs in both images. Hamming distance counts differing bits. Full BRIEF typically samples a local neighborhood around each detected keypoint.</p>",
+            tryIt: "Set both shifts to zero and compare the descriptors. Then move the second image and observe which bits change.",
+            teach: "<h3>How binary comparisons describe an image</h3><p>First smooth the images to reduce the effect of noise. Select two pixel locations and record 1 if the first is darker than the second, or 0 otherwise. Repeat this for 64 fixed pairs, using the same locations in both images. The resulting bit strips summarize relative intensity patterns.</p><p>Hamming distance counts the positions where the two binary strings differ. For example, 1010 and 1001 differ in two positions, so their Hamming distance is 2. A smaller distance means the comparison patterns are more similar.</p><h3>Effect of the controls</h3><p>Horizontal and vertical shifts move the automatically generated second image. This changes the intensities at the comparison locations and can change the Hamming distance. A second uploaded image replaces the synthetic shifted image. Here the pairs are sampled across the images to illustrate the principle; standard BRIEF describes local patches around keypoints.</p>",
             controls: [
                 {"key": "dx", "label": "Synthetic horizontal shift", "min": -30, "max": 30, "step": 1, "value": 12},
                 {"key": "dy", "label": "Synthetic vertical shift", "min": -30, "max": 30, "step": 1, "value": 5},
@@ -1617,10 +1618,10 @@ Hamming distance: ${distance}`;
             group: "Finding and matching features",
             title: "SIFT-style gradient descriptor",
             pages: "380–392",
-            description: "Instead of memorizing every pixel in a patch, count which directions its gradients point. Break the patch into little cells so you also know roughly where those directions occur. This is the basic descriptor idea behind SIFT, not the entire SIFT algorithm.",
+            description: "A feature descriptor is a numerical summary of the appearance around an interesting point. SIFT (Scale-Invariant Feature Transform) uses the strengths and directions of intensity changes to describe a neighborhood, rather than comparing its raw pixel values directly.",
             formula: "16 cells × 8 orientation bins = 128 values",
-            tryIt: "Move the patch to an eye, whisker or smooth area. Observe how the histogram changes.",
-            teach: "<h3>From a patch to 128 numbers</h3><p>Divide a 16 × 16 window into 4 × 4 cells. Each cell has a histogram of eight gradient directions, weighted by gradient magnitude. Concatenate 16 histograms to form a 128-value descriptor. A full SIFT implementation selects scale and dominant orientation automatically, interpolates votes and normalizes the descriptor. This example focuses on the histogram idea.</p>",
+            tryIt: "Move the patch from a smooth area to a distinctive corner or texture and compare the histogram.",
+            teach: "<h3>From a patch to 128 numbers</h3><p>Select a 16 × 16 pixel patch and calculate its horizontal and vertical gradients. The gradient magnitude measures how strongly intensity changes, while its angle tells us the direction of that change. Divide the patch into 4 × 4 cells, each containing 4 × 4 pixels.</p><p>In each cell, accumulate gradient magnitudes into eight orientation bins. Combining the 16 histograms gives 16 × 8 = 128 values. Normalize the descriptor so uniform changes in contrast have less influence. The arrows show dominant gradient directions in the cells, while the graph shows the numerical descriptor.</p><h3>Effect of the controls</h3><p>Patch X and Patch Y move the selected neighborhood. A smooth patch has little gradient information, whereas a textured region or corner contains stronger, more distinctive directions. Full SIFT also detects keypoints at different scales and assigns dominant orientations to improve robustness to scale and rotation; this experiment isolates the fixed-scale descriptor principle.</p>",
             controls: [
                 {"key": "x", "label": "Patch X (%)", "min": 0, "max": 100, "step": 1, "value": 50},
                 {"key": "y", "label": "Patch Y (%)", "min": 0, "max": 100, "step": 1, "value": 50},
@@ -1632,10 +1633,10 @@ Hamming distance: ${distance}`;
             group: "Finding and matching features",
             title: "Feature matching and ratio test",
             pages: "412–436",
-            description: "Find interesting points in both pictures and compare their descriptions. The closest match might be right, but if the runner-up is almost as good, something is suspicious. The ratio test helps reject those confusing matches.",
+            description: "Feature matching finds points in two images that may represent the same physical location in a scene. Each point is described by a vector of numbers summarizing its local appearance. Similar descriptions suggest a possible correspondence.",
             formula: "Accept if d₁/d₂ < ratio",
-            tryIt: "Move the synthetic second image and adjust the ratio; upload a related image to test real matches.",
-            teach: "<h3>Why a ratio test?</h3><p>Compute a 128-value local gradient descriptor for each selected point. Use Euclidean distance to find the closest and second-closest descriptors. Keep a match if the first distance is smaller than ratio × second distance. The Python uses OpenCV SIFT; the self-contained browser uses a simplified fixed-scale gradient-histogram descriptor and corner candidates, not OpenCV’s full scale-space SIFT.</p>",
+            tryIt: "Lower the maximum distance ratio and observe how the number of connecting lines changes.",
+            teach: "<h3>How two features are matched</h3><p>Detect distinctive corner candidates in both images and compute a normalized 128-value gradient descriptor around each point. Compare descriptors using Euclidean distance: a small distance means the two neighborhoods have similar gradient patterns.</p><p>For each feature, find the closest descriptor (distance d₁) and the second closest (distance d₂). A match is accepted when d₁/d₂ is smaller than the selected ratio. For example, distances 0.2 and 0.8 give a ratio of 0.25, suggesting a distinctive match; distances 0.5 and 0.55 give a ratio of 0.91, suggesting ambiguity. Repeated textures can produce such ambiguous matches. The ratio test reduces these matches but cannot guarantee that all accepted correspondences are correct.</p><h3>Effect of the controls</h3><p>Horizontal and vertical shifts move the automatically generated second image. A smaller maximum distance ratio is stricter and usually retains fewer matches. A larger ratio accepts more matches, including potentially incorrect ones. Upload a related second image to compare real views instead.</p>",
             controls: [
                 {"key": "dx", "label": "Synthetic shift X", "min": -25, "max": 25, "step": 1, "value": 12},
                 {"key": "dy", "label": "Synthetic shift Y", "min": -25, "max": 25, "step": 1, "value": 5},
@@ -1648,10 +1649,10 @@ Hamming distance: ${distance}`;
             group: "Finding and matching features",
             title: "Image compositing / stitching",
             pages: "315–324, 471–515",
-            description: "Build a panorama from two overlapping images. Match gradient descriptors, estimate a homography with RANSAC, create a canvas from transformed corners and average overlapping pixels.",
+            description: "Image stitching combines overlapping photographs into a larger view of a scene. The images must first be aligned so that objects in their common region appear at the same locations in the final panorama.",
             formula: "Match → RANSAC → transformed bounds → inverse warp → average overlap",
-            tryIt: "Change the match ratio, RANSAC trials, or inlier tolerance. Upload two overlapping views of the same scene. Automatic brightness changes the default crop only.",
-            teach: "<h3>From two photos to one</h3><p>Find feature matches, sample four matches per RANSAC trial, test reprojection error, and recompute H from all best inliers. Transform the first image’s corners to determine the canvas. Inverse-map both images onto the canvas and average valid overlapping pixels. Automatic mode uses two overlapping crops; upload the second image for a real image pair.</p>",
+            tryIt: "Compare the feature matches with the stitched panorama. Adjust the match ratio and inlier tolerance to see how alignment changes.",
+            teach: "<h3>From two photographs to a panorama</h3><p>First detect and match distinctive features in both images. A homography is a 3 × 3 matrix that maps points from one image to another. RANSAC estimates this matrix while rejecting inconsistent feature matches.</p><p>Next, transform the image corners to calculate the size of a canvas large enough to contain both views. Use inverse warping: for each output pixel, find the corresponding source location and copy its intensity or color. Where both images contribute valid pixels, average their colors to reduce a sudden transition. Where only one image contributes, retain that image.</p><p>Stitching works best with sufficient overlap, distinctive features and a scene that can be aligned by a single homography. Large viewpoint changes, nearby objects at different depths or incorrect matches can cause misalignment or ghosting.</p><h3>Effect of the controls</h3><p>Automatic crop brightness changes the brightness of the generated second crop. A smaller match ratio rejects ambiguous correspondences more strictly. More RANSAC trials give the algorithm more opportunities to find a good transformation. Inlier tolerance sets the maximum alignment error allowed for a match. A very large tolerance can accept incorrect matches. Upload two overlapping photographs to try a real panorama.</p>",
             controls: [
                 {"key": "bright", "label": "Automatic crop brightness", "min": -50, "max": 50, "step": 1, "value": 0},
                 {"key": "ratio", "label": "Match ratio", "min": 0.4, "max": 0.99, "step": 0.01, "value": 0.7},
@@ -1665,9 +1666,10 @@ Hamming distance: ${distance}`;
             group: "Geometry and robust fitting",
             title: "Affine transformation",
             pages: "437–457",
-            description: "Rotate about the upper-left image origin and translate, then inverse-map every output pixel using nearest-neighbor sampling. This is the supplied Python affine matrix.",
+            description: "An affine transformation changes the positions of pixels through operations such as translation, rotation, scaling and shearing. It preserves straight lines and parallelism. This experiment demonstrates rotation and translation.",
             formula: "x′ = Rθ x + t; x = Rθ⁻¹(x′−t)",
-            tryIt: "Change rotation and the two translations.",
+            tryIt: "Set rotation and both shifts to zero, then change one control at a time to observe its individual effect.",
+            teach: "<h3>Moving pixels to new coordinates</h3><p>Rotation changes the orientation of a point, and translation adds a horizontal and vertical displacement. Both can be combined into one 3 × 3 matrix using homogeneous coordinates (x, y, 1).</p><table><tr><td>cos θ</td><td>−sin θ</td><td>tx</td></tr><tr><td>sin θ</td><td>cos θ</td><td>ty</td></tr><tr><td>0</td><td>0</td><td>1</td></tr></table><p>Instead of pushing source pixels forward, which can leave holes, inverse mapping finds the source coordinates for every output pixel. Nearest-neighbor sampling selects the nearest source pixel. Coordinates outside the original image remain empty.</p><h3>Effect of the controls</h3><p>Rotation changes the angle about the upper-left image origin. Horizontal shift moves the image left or right, and vertical shift moves it up or down. The output canvas retains its original size, so parts of the transformed image may be cropped.</p>",
             controls: [
                 {"key": "angle", "label": "Rotation (degrees)", "min": -180, "max": 180, "step": 1, "value": 20},
                 {"key": "tx", "label": "Horizontal shift", "min": -100, "max": 100, "step": 1, "value": 30},
@@ -1680,10 +1682,10 @@ Hamming distance: ${distance}`;
             group: "Geometry and robust fitting",
             title: "Projective transformation / homography",
             pages: "458–460",
-            description: "Estimate a homography from matched features between two images, then inverse-warp the first into the second image’s coordinate system.",
+            description: "A homography is a projective transformation that maps points between two image planes. It can account for perspective changes, such as the same rectangular sign appearing trapezoidal when viewed from an angle.",
             formula: "A h = 0; p′ ∼ H p; inverse warp with H⁻¹",
-            tryIt: "Adjust the ratio and automatic perspective or upload a second overlapping photo.",
-            teach: "<h3>From matches to a homography</h3><p>Each matched point pair provides two equations. The browser uses normalized DLT and an equivalent null-space / smallest-eigenvector solve instead of NumPy SVD. All accepted ratio-test matches are used, as in the Python snippet. In automatic mode the perspective slider creates the second image; the matrix is then estimated from feature matches. Upload a second image to use real correspondences.</p>",
+            tryIt: "Change the perspective and compare the destination image with the warped first image. Adjust the ratio if too few matches are found.",
+            teach: "<h3>How corresponding points determine a homography</h3><p>A homography uses a 3 × 3 matrix H to map a point (x, y, 1) in the first image to homogeneous coordinates in the second image. Divide the first two transformed coordinates by the third to obtain the destination pixel position. Unlike an affine transformation, parallel lines need not remain parallel, although straight lines remain straight.</p><p>The matrix has eight independent parameters because multiplying every entry by the same nonzero constant represents the same transformation. Each point correspondence supplies two equations, so at least four suitable, non-collinear point pairs are required. When more correspondences are available, estimate a matrix that fits them collectively. Then use inverse warping to align the first image with the second.</p><p>A single homography is appropriate for a planar scene or views related by pure camera rotation. Incorrect matches or strong parallax can reduce alignment quality. This experiment estimates the matrix from the accepted feature matches without robust outlier rejection.</p><h3>Effect of the controls</h3><p>Automatic view perspective changes the viewpoint of the generated second image. The maximum distance ratio controls how strictly feature matches are accepted. Lower values reject ambiguous matches but may leave too few to estimate a homography. Upload a second overlapping image to examine real correspondences.</p>",
             controls: [
                 {"key": "tilt", "label": "Automatic view perspective", "min": -0.8, "max": 0.8, "step": 0.02, "value": 0.2},
                 {"key": "ratio", "label": "Maximum distance ratio", "min": 0.4, "max": 0.99, "step": 0.01, "value": 0.7},
@@ -1695,10 +1697,10 @@ Hamming distance: ${distance}`;
             group: "Geometry and robust fitting",
             title: "RANSAC homography fitting",
             pages: "471–515",
-            description: "Use four random feature correspondences to estimate H. Test every match using reprojection error, keep the model with the most inliers, and refit the homography from those inliers.",
+            description: "RANSAC (Random Sample Consensus) estimates a reliable mathematical model even when some observations are incorrect. In image alignment, it helps reject incorrect feature correspondences before estimating the homography that maps one image to another.",
             formula: "error = ||project(H, source) − destination||; refit H using largest consensus",
-            tryIt: "Reduce trials or tolerance, then compare candidate matches and final inliers. Increase simulated mismatches to deliberately test rejection.",
-            teach: "<h3>How RANSAC votes</h3><p>First sort brute-force descriptor matches by distance. Choose four random matches, compute H, project all source points, and measure the distance to their destination points. Keep the largest inlier set and refit H from it. This demonstrates the same homography RANSAC as the Python example, not line fitting. Automatic mode creates a second view of the image; uploads allow real pairs.</p> <p>The optional mismatch slider deliberately changes some destination correspondences so you can see outlier rejection even when the automatic image pair has very reliable matches. It is off by default.</p>",
+            tryIt: "Increase simulated mismatches to 30%, compare the before and after views, and change the inlier tolerance to see how the inlier count changes.",
+            teach: "<h3>Why do we need RANSAC?</h3><p>Feature matching can connect unrelated points, especially when an image contains repeated patterns. Estimating a homography from every match may produce an incorrect transformation. RANSAC searches for a transformation supported by as many consistent matches as possible.</p><h3>How RANSAC works</h3><ol><li>Find candidate feature correspondences between the two images.</li><li>Randomly select four distinct matches and estimate a candidate homography H.</li><li>Project every source point using H and measure the distance between its predicted location and its matched destination. This distance is called the reprojection error.</li><li>Classify a match as an inlier if its error is below the selected tolerance. Otherwise, classify it as an outlier.</li><li>Repeat with new random samples, retain the model with the largest inlier set, and estimate the final homography using all of those inliers.</li></ol><p>For example, if the predicted position is (120, 80) and the matched position is (122, 81), the reprojection error is √(2² + 1²) ≈ 2.24 pixels. With a tolerance of 3 pixels, this is an inlier. A very large tolerance may also admit incorrect matches.</p><h3>Effect of the controls</h3><p>Random trials controls how many candidate transformations are tested. More trials increase the chance of selecting four correct matches, but take longer. Inlier tolerance controls the allowed reprojection error. Maximum candidate matches limits how many of the closest descriptor matches are considered. Automatic view perspective changes the generated second view. Simulated mismatches deliberately replace some destination matches with incorrect ones, allowing you to observe how robustly the algorithm rejects them.</p><p>Compare the candidate matches before RANSAC with the retained inliers afterward. The displayed counts show how many matches support the selected model. RANSAC does not guarantee that every retained match is correct; its reliability depends on the data, tolerance and number of trials.</p>",
             controls: [
                 {"key": "iter", "label": "Random trials", "min": 20, "max": 2000, "step": 20, "value": 400},
                 {"key": "tol", "label": "Inlier tolerance (pixels)", "min": 0.5, "max": 10, "step": 0.5, "value": 3},
