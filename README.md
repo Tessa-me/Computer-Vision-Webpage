@@ -15,6 +15,7 @@ This website is designed to help beginners and students understand computer visi
 ## How to use
 
 Open `index.html` or `Computer_Vision_Web.html` in any modern web browser.
+https://tessa-me.github.io/Computer-Vision-Webpage/
 ## Reference
 
 Dr. Abbott's Computer Vision lecture notes, Virginia Tech, Fall 2026.
