@@ -466,7 +466,7 @@
      About this website
     </h2>
     <p class="desc">
-     A collection of small computer vision examples based on Dr. Lynn Abbott’s lecture notes. The photos include cats, a course-provided photograph of Durham Hall, and simple test patterns. The Python examples show the main idea of each algorithm; the sliders run directly in the browser. The stitching example uses translation, while the homography example shows projective warping.
+     A collection of small computer vision examples based on Dr. Lynn Abbott’s lecture notes. The photos include cats, a course-provided photograph of Durham Hall, and simple test patterns. The Python examples show the main idea of each algorithm; the sliders run directly in the browser. The experiments through template matching retain the original browser implementations. From Harris corner detection onward, the browser algorithms follow the Python examples more closely. Feature extraction uses a self-contained SIFT-style approximation; the Python examples use OpenCV SIFT. The stitching and RANSAC experiments estimate a homography from feature correspondences.
     </p>
    </section>
   </main>
@@ -656,6 +656,118 @@
     function result(views, note = '') {
         return { views, note };
     }
+    // Python-style numerical helpers. Valid-window filters leave their border at zero.
+    function validFilter(im, kernel, flip = false) {
+        const pad = Math.floor(kernel.length / 2);
+        const out = image(im.w, im.h);
+        for (let y = pad; y < im.h - pad; y++) {
+            for (let x = pad; x < im.w - pad; x++) {
+                let total = 0;
+                for (let j = -pad; j <= pad; j++) {
+                    for (let i = -pad; i <= pad; i++) {
+                        const weight = kernel[flip ? pad-j : pad+j][flip ? pad-i : pad+i];
+                        total += at(im, x+i, y+j) * weight;
+                    }
+                }
+                out.data[y*im.w+x] = total;
+            }
+        }
+        return out;
+    }
+    function reflect101(i, n) {
+        if (n <= 1) return 0;
+        while (i < 0 || i >= n) i = i < 0 ? -i : 2*n-2-i;
+        return i;
+    }
+    function cvGaussian(im, sigma, radius, integerOutput = false) {
+        if (sigma <= 0) return im;
+        const k = gaussianKernel(sigma, radius);
+        const tmp = image(im.w, im.h), out = image(im.w, im.h);
+        for (let y = 0; y < im.h; y++) for (let x = 0; x < im.w; x++) {
+            let sum = 0;
+            for (let i = -radius; i <= radius; i++) sum += im.data[y*im.w+reflect101(x+i,im.w)]*k[i+radius];
+            tmp.data[y*im.w+x] = sum;
+        }
+        for (let y = 0; y < im.h; y++) for (let x = 0; x < im.w; x++) {
+            let sum = 0;
+            for (let i = -radius; i <= radius; i++) sum += tmp.data[reflect101(y+i,im.h)*im.w+x]*k[i+radius];
+            out.data[y*im.w+x] = integerOutput ? Math.round(clamp(sum)) : sum;
+        }
+        return out;
+    }
+    function pythonSobel(im) {
+        const gx = validFilter(im,[[-1,0,1],[-2,0,2],[-1,0,1]]);
+        const gy = validFilter(im,[[-1,-2,-1],[0,0,0],[1,2,1]]);
+        const mag = mapPixels(gx,(v,i)=>Math.hypot(v,gy.data[i]));
+        return {gx,gy,mag};
+    }
+    function pythonPyramid(im, levels, integerOutput = false) {
+        const images = [im];
+        for (let i = 0; i < levels; i++) {
+            const blurred = cvGaussian(images.at(-1),1,2,integerOutput);
+            const small = image(Math.ceil(blurred.w/2),Math.ceil(blurred.h/2));
+            for (let y=0;y<small.h;y++) for(let x=0;x<small.w;x++) small.data[y*small.w+x]=at(blurred,2*x,2*y);
+            images.push(small);
+        }
+        return images;
+    }
+    function grayToColor(im) {
+        const rgba = new Uint8ClampedArray(im.w*im.h*4);
+        for(let i=0;i<im.data.length;i++) {rgba[4*i]=rgba[4*i+1]=rgba[4*i+2]=clamp(im.data[i]);rgba[4*i+3]=255;}
+        return {w:im.w,h:im.h,rgba};
+    }
+    function colorCrop(src,x0,y0,w,h) {
+        const rgba = new Uint8ClampedArray(w*h*4);
+        for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
+            const i=4*(y*w+x), j=4*((y+y0)*src.w+x+x0);
+            rgba.set(src.rgba.subarray(j,j+4),i);
+        }
+        return {w,h,rgba};
+    }
+    function colorResize(src,w,h) {
+        const channels=[];
+        for(let k=0;k<3;k++) channels.push(resize(image(src.w,src.h,Float32Array.from({length:src.w*src.h},(_,i)=>src.rgba[4*i+k])),w,h));
+        const rgba=new Uint8ClampedArray(w*h*4);
+        for(let i=0;i<w*h;i++){for(let k=0;k<3;k++)rgba[4*i+k]=channels[k].data[i];rgba[4*i+3]=255;}
+        return {w,h,rgba};
+    }
+    function colorBrightness(src,offset) {
+        const rgba=Uint8ClampedArray.from(src.rgba,(v,i)=>i%4===3?255:clamp(v+offset));
+        return {w:src.w,h:src.h,rgba};
+    }
+    function inverse3(M) {
+        const [a,b,c]=M[0], [d,e,f]=M[1], [g,h,i]=M[2];
+        const cof=[[e*i-f*h,c*h-b*i,b*f-c*e],[f*g-d*i,a*i-c*g,c*d-a*f],[d*h-e*g,b*g-a*h,a*e-b*d]];
+        const det=a*cof[0][0]+b*cof[1][0]+c*cof[2][0];
+        if(!Number.isFinite(det)||Math.abs(det)<1e-12)throw Error('Singular transformation');
+        return cof.map(row=>row.map(v=>v/det));
+    }
+    function multiply3(A,B) {return A.map(row=>B[0].map((_,j)=>row.reduce((sum,v,k)=>sum+v*B[k][j],0)));}
+    function transformPoint(H,x,y) {
+        const q=mv(H,[x,y,1]);
+        if(!Number.isFinite(q[2])||Math.abs(q[2])<1e-10)return null;
+        return [q[0]/q[2],q[1]/q[2]];
+    }
+    function warpColor(src,H,w,h) {
+        const inv=inverse3(H), rgba=new Uint8ClampedArray(w*h*4), valid=new Uint8Array(w*h);
+        for(let r=0;r<h;r++) for(let c=0;c<w;c++) {
+            const i=r*w+c;rgba[4*i+3]=255;
+            const p=transformPoint(inv,c,r);if(!p)continue;
+            const x=Math.round(p[0]),y=Math.round(p[1]);
+            if(x<0||y<0||x>=src.w||y>=src.h)continue;
+            const j=4*(y*src.w+x);rgba.set(src.rgba.subarray(j,j+3),4*i);valid[i]=1;
+        }
+        return {w,h,rgba,valid};
+    }
+    function cornersOf(src){return [[0,0],[src.w-1,0],[src.w-1,src.h-1],[0,src.h-1]];}
+    function safeWarpCorners(src,H){
+        const corners=cornersOf(src), denominators=corners.map(([x,y])=>H[2][0]*x+H[2][1]*y+H[2][2]);
+        if(denominators.some(v=>!Number.isFinite(v)||Math.abs(v)<1e-8)||Math.min(...denominators)*Math.max(...denominators)<0)throw Error('Unbounded projective warp; use more overlapping, distinctive images.');
+        const points=corners.map(([x,y])=>transformPoint(H,x,y));
+        if(points.some(q=>!q||q.some(v=>!Number.isFinite(v))))throw Error('Invalid transformed corners.');
+        return points;
+    }
+
     function pixels(im, p) {
         let n = 2 ** p.bits - 1, w = Math.max(1, Math.round(im.w * p.res / 100)), h = Math.max(1, Math.round(im.h * p.res / 100));
         let small = resize(im, w, h, false);
@@ -868,595 +980,766 @@
         let m = maxValue(cost.data) || 1;
         return result([view('Chosen template', a, [{ rect: [x, y, n, n] }]), view('Template patch', t), view('Best match in search image', b, [{ rect: [bx, by, n, n] }]), view('Match cost (dark = better)', mapPixels(cost, v => 255 * v / m))], `${p.metric} · best cost ${best.toFixed(3)} at (${bx}, ${by})${second ? '' : ' · search image is a shifted copy'}`);
     }
-    function harris(im, p) {
-        let { gx, gy } = sobel(im), a = gaussian(mapPixels(gx, v => v * v), p.sigma), b = gaussian(mapPixels(gy, v => v * v), p.sigma), c = gaussian(mapPixels(gx, (v, i) => v * gy.data[i]), p.sigma), r = mapPixels(a, (v, i) => {let tr=v+b.data[i],det=v*b.data[i]-c.data[i]**2;return p.method==='Classical Harris'?det-p.k*tr**2:p.method==='Minimum eigenvalue'?(tr-Math.hypot(v-b.data[i],2*c.data[i]))/2:det/(tr+1e-9);}), m = Math.max(0, maxValue(r.data)), pts = localPeaks(r, m * p.t / 100, 3).slice(0, 300);
-        return result([view('Harris response (positive)', mapPixels(r, v => 255 * Math.max(0, v) / (m || 1))), view('Detected corners', im, pts.map(q => ({ dot: [q.x, q.y, 3] })))], `${pts.length} corners (display capped at 300)`);
+    function harris(im,p) {
+        const {gx,gy}=pythonSobel(im);
+        const a=cvGaussian(mapPixels(gx,v=>v*v),p.sigma,2), b=cvGaussian(mapPixels(gy,v=>v*v),p.sigma,2), c=cvGaussian(mapPixels(gx,(v,i)=>v*gy.data[i]),p.sigma,2);
+        const R=mapPixels(a,(v,i)=>{const trace=v+b.data[i],det=v*b.data[i]-c.data[i]**2;return p.method==='Classical Harris'?det-p.k*trace**2:p.method==='Minimum eigenvalue'?(trace-Math.hypot(v-b.data[i],2*c.data[i]))/2:det/(trace+1e-9);});
+        const max=Math.max(0,maxValue(R.data)),pts=localPeaks(R,max*p.t/100,1);
+        return result([view('Positive corner response',mapPixels(R,v=>255*Math.max(0,v)/(max||1))),view('Detected corners',im,pts.map(q=>({dot:[q.x,q.y,2]})))],`${pts.length} peaks; 3 × 3 non-maximum suppression.`);
     }
-    function dog(im, p) {
-        let a = gaussian(im, p.sigma), b = gaussian(im, p.sigma * p.ratio), d = mapPixels(a, (v, i) => v - b.data[i]), abs = mapPixels(d, Math.abs), m = maxValue(abs.data), pts = localPeaks(abs, m * p.t / 100, Math.max(2, Math.round(p.sigma))).slice(0, 150);
-        return result([view('Difference of Gaussians (signed)', mapPixels(d, v => 128 + v * 3)), view('Single-scale extrema', im, pts.map(q => ({ circle: [q.x, q.y, p.sigma * 1.4] })))], `${pts.length} extrema · single selected scale, not full SIFT scale-space`);
+
+    function dog(im,p) {
+        const a=cvGaussian(im,p.sigma,Math.ceil(3*p.sigma),true),b=cvGaussian(im,p.sigma*p.ratio,Math.ceil(3*p.sigma*p.ratio),true);
+        const response=mapPixels(a,(v,i)=>Math.abs(v-b.data[i])),max=maxValue(response.data);
+        const pts=localPeaks(response,max*p.t/100,1);
+        return result([view('Absolute DoG response',response),view('Detected blob candidates',im,pts.map(q=>({dot:[q.x,q.y,3]})))],`${pts.length} single-scale 3 × 3 maxima; not full scale-space SIFT.`);
     }
+
     const ring = [[0, -3], [1, -3], [2, -2], [3, -1], [3, 0], [3, 1], [2, 2], [1, 3], [0, 3], [-1, 3], [-2, 2], [-3, 1], [-3, 0], [-3, -1], [-2, -2], [-1, -3]];
-    function fastCorners(im, p) {
-        let s = image(im.w, im.h);
-        for (let y = 3; y < im.h - 3; y++)
-            for (let x = 3; x < im.w - 3; x++) {
-                let c = at(im, x, y), d = ring.map(([u, v]) => at(im, x + u, y + v) - c), score = 0;
-                for (let j = 0; j < 16; j++) {
-                    let lo = Infinity, hi = -Infinity;
-                    for (let k = 0; k < p.arc; k++) {
-                        let z = d[(j + k) % 16];
-                        lo = Math.min(lo, z);
-                        hi = Math.max(hi, z);
-                    }
-                    score = Math.max(score, lo, -hi);
-                }
-                s.data[y * im.w + x] = score;
+    function fastCorners(im,p) {
+        const points=[];
+        for(let r=3;r<im.h-3;r++)for(let c=3;c<im.w-3;c++){
+            const center=at(im,c,r);
+            const diffs=ring.map(([x,y])=>at(im,c+x,r+y)-center);
+            const doubled=diffs.concat(diffs);
+            for(let i=0;i<16;i++){
+                const arc=doubled.slice(i,i+p.arc);
+                if(Math.min(...arc)>p.t||Math.max(...arc)<-p.t){points.push({dot:[c,r,2]});break;}
             }
-        let pts = localPeaks(s, p.t, 2).slice(0, 400);
-        return result([view('FAST corners', im, pts.map(q => ({ dot: [q.x, q.y, 3] })))], `${pts.length} corners · direct segment test, no trained decision tree`);
-    }
-    function brief(im, p, src, second) {
-        let b = second ? resize(gray(second), im.w, im.h) : shift(im, p.dx, p.dy), rand = randomGenerator(9), pairs = Array.from({ length: 64 }, () => Array.from({ length: 4 }, () => Math.floor(rand() * 2 * p.radius) - p.radius)), a = gaussian(im, 1), bb = gaussian(b, 1), x = Math.round((im.w - 1) * p.x / 100), y = Math.round((im.h - 1) * p.y / 100), u = x + p.dx, v = y + p.dy;
-        function describe(g, cx, cy) {
-            return pairs.map(([x1, y1, x2, y2]) => at(g, cx + x1, cy + y1) < at(g, cx + x2, cy + y2) ? 1 : 0);
         }
-        let d = describe(a, x, y), e = describe(bb, u, v), dist = d.reduce((s, z, i) => s + (z !== e[i]), 0);
-        return result([view('Patch A', im, [{ rect: [x - p.radius, y - p.radius, 2 * p.radius, 2 * p.radius] }]), view('Patch B', b, [{ rect: [u - p.radius, v - p.radius, 2 * p.radius, 2 * p.radius] }]), { label: 'Descriptor A (64 binary tests)', plot: d }, { label: 'Descriptor B', plot: e }], `Hamming distance ${dist}/64 · ${second ? 'manual corresponding offset' : 'second image is synthetically shifted'}; not rotation invariant`);
+        return result([view('FAST corner candidates',im,points)],`${points.length} candidates; no extra non-maximum suppression, as in Python.`);
     }
-    function affine(im, p) {
-        let out = image(im.w, im.h), theta = p.angle * Math.PI / 180, c = Math.cos(theta), s = Math.sin(theta), cx = (im.w - 1) / 2, cy = (im.h - 1) / 2;
-        for (let y = 0; y < im.h; y++)
-            for (let x = 0; x < im.w; x++) {
-                let u = (x - cx - p.tx) / p.scale, v = (y - cy - p.ty) / p.scale;
-                let yy = -s * u + c * v, xx = c * u + s * v - p.shear * yy;
-                xx += cx;
-                yy += cy;
-                out.data[y * im.w + x] = xx < 0 || yy < 0 || xx > im.w - 1 || yy > im.h - 1 ? 0 : sample(im, xx, yy, p.interp === 'Bilinear');
-            }
-        return result([view('Affine warped image', out)], `Inverse mapping with ${p.interp.toLowerCase()} interpolation`);
+
+    function brief(im,p,src,second) {
+        const b=second?resize(gray(second),im.w,im.h):shift(im,p.dx,p.dy);
+        const a=cvGaussian(im,1,2,true),bb=cvGaussian(b,1,2,true);
+        const rng=randomGenerator(9), descA=[],descB=[];
+        // The supplied Python compares 64 fixed random pairs across the entire images.
+        for(let i=0;i<64;i++){
+            const r1=Math.floor(rng()*im.h),c1=Math.floor(rng()*im.w),r2=Math.floor(rng()*im.h),c2=Math.floor(rng()*im.w);
+            descA.push(at(a,c1,r1)<at(a,c2,r2)?1:0);
+            descB.push(at(bb,c1,r1)<at(bb,c2,r2)?1:0);
+        }
+        const distance=descA.reduce((s,v,i)=>s+(v!==descB[i]),0);
+        const strip=d=>image(64,12,Float32Array.from({length:64*12},(_,i)=>255*d[i%64]));
+        const out=result([view('Smoothed image A',a),view('Smoothed image B',bb),view('Descriptor A',strip(descA)),view('Descriptor B',strip(descB))],`Hamming distance ${distance}/64. Whole-image BRIEF-style demonstration; real BRIEF describes local keypoint patches.`);
+        out.extra=`A: ${descA.join('')}
+B: ${descB.join('')}
+Hamming distance: ${distance}`;
+        return out;
     }
+
+    function affine(im,p,src) {
+        const theta=p.angle*Math.PI/180,c=Math.cos(theta),s=Math.sin(theta);
+        const A=[[c,-s,p.tx],[s,c,p.ty],[0,0,1]];
+        const out=warpColor(src,A,im.w,im.h);
+        const res=result([view('Affine warped image',out)],'Rotation about the origin, translation, nearest-neighbor inverse mapping.');
+        res.extra='Affine matrix:\n'+fmtMat(A);return res;
+    }
+
     function solveLinear(A,b){A=A.map((r,i)=>[...r,b[i]]);let n=b.length;for(let k=0;k<n;k++){let j=k;for(let i=k+1;i<n;i++)if(Math.abs(A[i][k])>Math.abs(A[j][k]))j=i;[A[k],A[j]]=[A[j],A[k]];let d=A[k][k];if(Math.abs(d)<1e-10)throw Error('Degenerate point configuration');for(let i=k;i<=n;i++)A[k][i]/=d;for(let r=0;r<n;r++)if(r!==k){let f=A[r][k];for(let i=k;i<=n;i++)A[r][i]-=f*A[k][i];}}return A.map(r=>r[n]);}
     function computeH(P,Q){let A=[],b=[];P.forEach(([x,y],i)=>{let[u,v]=Q[i];A.push([x,y,1,0,0,0,-u*x,-u*y],[0,0,0,x,y,1,-v*x,-v*y]);b.push(u,v);});let h=[...solveLinear(A,b),1];return [h.slice(0,3),h.slice(3,6),h.slice(6)];}
-    function mv(A,x){return A.map(r=>r.reduce((s,v,i)=>s+v*x[i],0));}function tr(A){return A[0].map((_,i)=>A.map(r=>r[i]));}
+    function mv(A,x){return A.map(r=>r.reduce((s,v,i)=>s+v*x[i],0));}
     function fmtMat(A){return A.map(r=>r.map(v=>v.toExponential(4)).join('   ')).join('\n');}
-    function projective(im,p){let P=[[-1,-1],[1,-1],[1,1],[-1,1]],t=p.tilt,Q=[[-.8+t*.4,-.8+t*.3],[.8-t*.25,-.8-t*.25],[.8,.8],[-.8,.8]],H=computeH(P,Q),inv=computeH(Q,P),o=image(im.w,im.h),cx=(im.w-1)/2,cy=(im.h-1)/2;for(let y=0;y<im.h;y++)for(let x=0;x<im.w;x++){let z=mv(inv,[(x-cx)/Math.max(cx,1),(y-cy)/Math.max(cy,1),1]),u=z[0]/z[2],v=z[1]/z[2];if(Math.abs(u)<=1&&Math.abs(v)<=1)o.data[y*im.w+x]=sample(im,cx*(1+u),cy*(1+v));}let marks=Q.map(([x,y])=>({dot:[cx*(1+x),cy*(1+y),3]}));let out=result([view('Four source corners',im,P.map(([x,y])=>({dot:[cx*(1+x),cy*(1+y),3]}))),view('Warped image and destination corners',o,marks)],'H is computed from four corner correspondences in normalized coordinates. Inverse mapping samples the original image.');out.extra='H (normalized coordinates)\n'+fmtMat(H);return out;}
-    function edgePoints(im, t) {
-        let s = sobel(gaussian(im, 1)).mag, pts = [];
-        for (let y = 1; y < im.h - 1; y++)
-            for (let x = 1; x < im.w - 1; x++)
-                if (at(s, x, y) > t)
-                    pts.push({ x, y });
-        let skip = Math.max(1, Math.ceil(pts.length / 4500));
-        return pts.filter((_, i) => i % skip === 0);
+    function projective(im,p,src,second) {
+        const pair=geometryPair(src,second,p,false),a=gray(pair.a),b=gray(pair.b);
+        const matches=matchDescriptors(a,b,p.ratio,200);
+        if(matches.length<4)return result([view('Search image',pair.b),pairView(a,b,matches)],'Need at least four non-degenerate matches. Use overlapping textured views or adjust ratio.');
+        try {
+            const H=fitHomography(matches);
+            const out=warpColor(pair.a,H,pair.b.w,pair.b.h);
+            const res=result([view('Search / destination image',pair.b),pairView(a,b,matches.slice(0,30)),view('Image 1 warped into image 2',out)],`${matches.length} ratio-test matches; fit H from all matches (no RANSAC in this example).`);
+            res.extra='Homography H (pixel coordinates):\n'+fmtMat(H);return res;
+        }catch(e){return result([pairView(a,b,matches.slice(0,30))],e.message);}
     }
-    function ransac(im, p) {
-        let pts = edgePoints(im, p.edge), rand = randomGenerator(99), best = [], line = null;
-        for (let i = 0; i < p.iter && pts.length > 1; i++) {
-            let a = pts[Math.floor(rand() * pts.length)], b = pts[Math.floor(rand() * pts.length)], dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
-            if (!len)
-                continue;
-            let nx = dy / len, ny = -dx / len, rho = nx * a.x + ny * a.y;
-            let inliers = pts.filter(q => Math.abs(nx * q.x + ny * q.y - rho) <= p.tol);
-            if (inliers.length > best.length) {
-                best = inliers;
-                line = { rho, theta: Math.atan2(ny, nx) };
-            }
-        }
-        let marks = best.map(q => ({ dot: [q.x, q.y, 1] }));
-        if (line)
-            marks.push({ polar: [line.rho, line.theta] });
-        return result([view('Best line and inlier samples', im, marks)], `${best.length} of ${pts.length} sampled edge points agree with best line`);
-    }
-    function hough(im, p) {
-        let pts = edgePoints(im, p.edge), D = Math.ceil(Math.hypot(im.w, im.h)), T = p.bins, R = 2 * D + 1, a = image(T, R), cs = Array.from({ length: T }, (_, i) => Math.cos(i * Math.PI / T)), sn = Array.from({ length: T }, (_, i) => Math.sin(i * Math.PI / T));
-        for (let q of pts)
-            for (let t = 0; t < T; t++) {
-                let r = Math.round(q.x * cs[t] + q.y * sn[t]) + D;
-                a.data[r * T + t]++;
-            }
-        let m = maxValue(a.data), copy = Float32Array.from(a.data), marks = [], votes = [];
-        for (let i = 0; i < p.lines; i++) {
-            let v = maxValue(copy);
-            if (v <= 0)
-                break;
-            let idx = copy.indexOf(v), t = idx % T, r = Math.floor(idx / T);
-            marks.push({ polar: [r - D, t * Math.PI / T] });
-            votes.push(v);
-            for (let j = -6; j <= 6; j++)
-                for (let k = -4; k <= 4; k++) {
-                    let u = t + k, z = r + j;
-                    if (u < 0) {
-                        u += T;
-                        z = 2 * D - z;
-                    }
-                    else if (u >= T) {
-                        u -= T;
-                        z = 2 * D - z;
-                    }
-                    if (z >= 0 && z < R)
-                        copy[z * T + u] = 0;
-                }
-        }
-        let edges=mapPixels(sobel(gaussian(im,1)).mag,v=>v>p.edge?255:0);return result([view('Edge pixels voting',edges),view('Hough accumulator (θ horizontal, ρ vertical)', mapPixels(a, v => 255 * Math.sqrt(v / (m || 1)))), view('Detected lines', im, marks)], `${pts.length} sampled edge points · peak votes: ${votes.join(', ') || 'none'}`);
-    }
-    function stereo(im, p, src, second) {
-        let w = Math.min(120, im.w), h = Math.max(1, Math.round(im.h * w / im.w)), a = resize(im, w, h), b = second ? resize(gray(second), w, h) : shift(a, -p.disp), o = image(w, h), depth = image(w, h), r = p.window, dmax = Math.min(p.maxD, w - 1), valid = 0, mean = 0;
-        for (let y = r; y < h - r; y++)
-            for (let x = r + dmax; x < w - r; x++) {
-                let best = Infinity, dBest = 0;
-                for (let d = 0; d <= dmax; d++) {
-                    let cost = 0;
-                    for (let j = -r; j <= r; j++)
-                        for (let i = -r; i <= r; i++)
-                            cost += Math.abs(at(a, x + i, y + j) - at(b, x + i - d, y + j));
-                    if (cost < best) {
-                        best = cost;
-                        dBest = d;
-                    }
-                }
-                o.data[y * w + x] = 255 * dBest / Math.max(1, dmax);
-                if (dBest > 0) {
-                    let z = p.baseline * p.focal / dBest;
-                    depth.data[y * w + x] = 255 * clamp(1 - z / 10, 0, 1);
-                    mean += z;
-                    valid++;
-                }
-            }
-        return result([view('Left image (working scale)', a), view('Right image' + (second ? '' : ' (simulated shift)'), b), view('Disparity (bright = larger shift)', o), view('Depth (near = bright, 0–10 m)', depth)], `${valid ? 'Mean estimated depth ' + (mean / valid).toFixed(2) + ' m' : 'No nonzero disparities'} · ${second ? 'requires rectified pair and focal length in working pixels' : 'synthetic translation, not actual scene depth'}`);
-    }
-    function cnn(im, p) {
-        let kernels = { 'Vertical edge': [[-1, 0, 1], [-1, 0, 1], [-1, 0, 1]], 'Horizontal edge': [[-1, -1, -1], [0, 0, 0], [1, 1, 1]], 'Center-surround': [[0, -1, 0], [-1, 4, -1], [0, -1, 0]], 'Blur': [[1 / 9, 1 / 9, 1 / 9], [1 / 9, 1 / 9, 1 / 9], [1 / 9, 1 / 9, 1 / 9]] }, k = kernels[p.kernel], c = correlate(im, k), a = mapPixels(c, v => Math.max(0, v + p.bias)), w = Math.max(1, Math.floor(im.w / p.pool)), h = Math.max(1, Math.floor(im.h / p.pool)), o = image(w, h);
-        for (let y = 0; y < h; y++)
-            for (let x = 0; x < w; x++) {
-                let m = -Infinity;
-                for (let j = 0; j < p.pool; j++)
-                    for (let i = 0; i < p.pool; i++)
-                        m = Math.max(m, at(a, x * p.pool + i, y * p.pool + j));
-                o.data[y * w + x] = m;
-            }
-        return result([view('Cross-correlation (gray = zero)', mapPixels(c, v => 128 + v / 3)), view('ReLU activation', mapPixels(a, v => v / 2)), view('Max pooling', mapPixels(o, v => v / 2))], `Feature map ${im.w} × ${im.h} → pooled ${w} × ${h} · hand-chosen weights, not a trained CNN`);
-    }
-    function knn(im, p) {
-        let w = Math.min(100, im.w), h = Math.max(1, Math.round(im.h * w / im.w)), a = resize(im, w, h), r = randomGenerator(4), train = [];
-        for (let i = 0; i < p.samples; i++) {
-            let x = Math.floor(r() * w), y = Math.floor(r() * h), v = at(a, x, y);
-            train.push({ v, label: v >= p.split ? 1 : 0 });
-        }
-        let o = mapPixels(a, v => {
-            let nearest = train.map(q => ({ d: Math.abs(q.v - v), label: q.label })).sort((a, b) => a.d - b.d).slice(0, p.k);
-            return nearest.reduce((s, q) => s + q.label, 0) > nearest.length / 2 ? 255 : 0;
-        });
-        return result([view('Working input', a), view('Predicted intensity classes', o)], `k=${p.k}; ${p.samples} synthetic training pixels labeled by intensity · toy classifier, not object recognition`);
-    }
-    // --- Experiment curriculum: controls, explanation, and the exact functions used. ---
-    const R = (key, label, min, max, step, value) => ({ key, label, min, max, step, value });
-    const S = (key, label, options, value = options[0]) => ({ key, label, options, value });
-    const noise=()=>[R('noise','Noise amount',0,40,1,14),S('type','Noise model',['Impulse','Gaussian'],'Impulse')];
-    const labs = [];
 
-    function lab(group, title, pages, description, formula, tryIt, controls, fn, deps = [], second = false) {
-        labs.push({ group, title, pages, description, formula, tryIt, controls, fn, deps, second });
+    function ransac(im,p,src,second) {
+        const pair=geometryPair(src,second,p,false),a=gray(pair.a),b=gray(pair.b);
+        let matches=matchDescriptors(a,b,null,p.maxMatches);
+        const injected=Math.floor(matches.length*p.outliers/100);
+        if(injected>0){
+            const rng=randomGenerator(17), indices=Array.from({length:matches.length},(_,i)=>i);
+            for(let i=indices.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[indices[i],indices[j]]=[indices[j],indices[i]];}
+            const original=matches.slice();
+            matches=matches.slice();
+            for(let i=0;i<injected;i++){
+                const index=indices[i],other=indices[(i+Math.max(1,Math.floor(indices.length/2)))%indices.length];
+                matches[index]={...original[index],b:original[other].b};
+            }
+        }
+        if(matches.length<4)return result([pairView(a,b,matches)],'Not enough matches for homography RANSAC.');
+        try{
+            const fit=homographyRansac(matches,p.tol,p.iter);
+            const inliers=matches.filter((_,i)=>fit.inliers[i]);
+            const res=result([pairView(a,b,matches,'Before RANSAC: candidate matches'),pairView(a,b,inliers,'After RANSAC: inliers')],`${matches.length} matches · ${inliers.length} inliers · ${matches.length-inliers.length} outliers · ${p.iter} trials · ${injected} simulated mismatches.`);
+            res.extra='Homography refitted from inliers:\n'+fmtMat(fit.H);return res;
+        }catch(e){return result([pairView(a,b,matches)],e.message);}
     }
-    const G1 = 'Images and pixels';
-    const G2 = 'Filters and noise';
-    const G3 = 'Edges';
-    const G4 = 'Image pyramids and textures';
-    const G5 = 'Finding and matching features';
-    const G6 = 'Geometry and line fitting';
-    const G7 = '07 · Depth and learning';
-    lab(
-        G1,
-        'Pixels, resolution and bit depth',
-        '14–26',
-        'An image is a rectangular grid of numbers. Each pixel has an intensity, normally from 0 (black) to 255 (white). Reducing spatial resolution removes small details; reducing bit depth removes available shades. These are different ways to lose information.',
-        'levels = 2^bits; quantized = round(I × (levels−1)/255) × 255/(levels−1)',
-        'Reduce resolution to 5%, then return to 100% and reduce bit depth to one bit.',
-        [R('res','Resolution (%)',1,100,1,35),R('bits','Bits per pixel',1,8,1,4)],
-        pixels,
-        [resize,mapPixels]
-    );
-    lab(
-        G1,
-        'Brightness, contrast and histogram',
-        '96–107',
-        'Brightness shifts pixel values up or down. Contrast stretches or compresses values around middle gray. A histogram counts how many pixels have each intensity, regardless of their position. Values outside the display range are clipped.',
-        'J = clip(c(I−128)+128+b); H[k] = count(I=k)',
-        'Increase brightness until the histogram piles up at the right edge. Then lower contrast.',
-        [R('bright','Brightness offset',-120,120,1,0),R('contrast','Contrast multiplier',.2,3,.05,1)],
-        histogram,
-        [mapPixels]
-    );
-    lab(
-        G1,
-        'Intensity profile',
-        '94–96',
-        'Instead of looking at the whole image, inspect one row as a one-dimensional signal. Flat portions correspond to nearly uniform regions; sharp rises and falls indicate possible boundaries.',
-        'profile[x] = I[row,x]',
-        'Move the row through an eye, ear or other edge and watch the plot change.',
-        [R('row','Row position (%)',0,100,1,50)],
-        profile
-    );
-    lab(
-        G2,
-        'Box / averaging filter',
-        '109–130',
-        'A box filter replaces each pixel with the arithmetic mean of its neighborhood. Averaging suppresses random fluctuations but can also blur important boundaries. Two one-dimensional passes give exactly the same box average as a square uniform kernel.',
-        'J[x,y] = Σ neighborhood / (2r+1)²',
-        'Add noise, increase radius and compare how noise and edges change.',
-        [R('r','Kernel radius',0,8,1,2),...noise()],
-        boxFilter,
-        [addNoise,separable]
-    );
-    lab(
-        G2,
-        'Gaussian filter',
-        '145–159',
-        'A Gaussian filter is a weighted average. Nearby pixels receive more weight than distant ones, unlike the box filter. Sigma controls the spread. The normalized weights preserve the brightness of a uniform region. Horizontal and vertical passes implement the separable two-dimensional Gaussian.',
-        'G(i) ∝ exp(−i²/(2σ²)); normalize so ΣG=1',
-        'Increase sigma from 0.5 to 4. Compare impulse noise and Gaussian noise; notice the loss of small features.',
-        [R('sigma','Sigma (pixels)',.5,5,.1,1.5),...noise()],
-        gaussianFilter,
-        [addNoise,gaussianKernel,separable]
-    );
-    lab(
-        G2,
-        'Median filter',
-        '162–170',
-        'A median filter sorts the intensities in each neighborhood and chooses the middle value. It is nonlinear: unlike convolution, it does not calculate a weighted sum. Isolated black and white noise pixels can disappear without averaging their intensity into neighboring pixels.',
-        'J[x,y] = median(neighborhood)',
-        'Set impulse noise to 20% and compare the result with Gaussian smoothing at similar neighborhood size.',
-        [R('r','Window radius',0,3,1,1),...noise()],
-        medianFilter,
-        [addNoise]
-    );
-    lab(
-        G2,
-        'Convolution versus cross-correlation',
-        '131–146',
-        'Both operations slide a kernel over an image, multiply corresponding entries and add the products. Convolution flips the kernel in both axes first; cross-correlation does not. Symmetric kernels give the same result either way.',
-        'Correlation: Σ K[i,j] I[x+i,y+j]; convolution uses K[−i,−j]',
-        'Select the shift kernel and switch operations. Then use the symmetric Laplacian to see why flipping makes no difference.',
-        [S('k','Kernel',['Horizontal derivative','Shift right','Emboss','Laplacian']),S('op','Operation',['Cross-correlation','Convolution']),R('gain','Display gain',.1,2,.1,.5)],
-        kernelLab,
-        [correlate,mapPixels]
-    );
-    lab(
-        G2,
-        'Image sharpening',
-        '140, 217–220, 268',
-        'Subtract a smoothed image from the original to isolate fine details, then add those details back. This unsharp-mask variant boosts high frequencies. Too much sharpening amplifies noise and produces halos.',
-        'J = I + amount × (I − Gaussian(I))',
-        'Increase amount and sigma to see where sharpening stops looking natural.',
-        [R('sigma','Blur sigma',.5,5,.1,1.5),R('amount','Detail gain',0,4,.1,1)],
-        sharpen,
-        [gaussian,mapPixels]
-    );
-    lab(
-        G3,
-        'Sobel gradients',
-        '184–196',
-        'Edges are locations where brightness changes quickly. Sobel masks estimate horizontal and vertical derivatives using neighboring pixels. The magnitude combines them, so edges in any direction can be found. Here signed derivative displays use middle gray for zero.',
-        '|∇I| = √(Gx²+Gy²); display magnitude is divided by 4',
-        'Change derivative direction, then switch to magnitude. Raise the edge threshold to keep stronger edges only.',
-        [S('mode','Gradient',['Magnitude','Horizontal derivative','Vertical derivative']),R('sigma','Pre-smoothing sigma',0,4,.1,.8),R('t','Edge threshold',1,180,1,35)],
-        derivatives,
-        [gaussian,sobel,correlate,mapPixels]
-    );
-    lab(
-        G3,
-        'Canny edge detector',
-        '197–212',
-        'Canny creates thin and connected edges through five stages: smooth noise, estimate gradient, suppress non-maxima in the gradient direction, mark strong and weak candidates, and keep weak candidates only when connected to strong ones. This implementation uses four quantized gradient directions.',
-        'Gaussian → Sobel → non-maximum suppression → two thresholds → hysteresis',
-        'Try a large sigma, then raise the high threshold. Observe thin edges in the last panel.',
-        [R('sigma','Gaussian sigma',.5,4,.1,1.2),R('low','Low threshold',1,100,1,12),R('high','High threshold',2,180,1,32)],
-        canny,
-        [gaussian,sobel,correlate]
-    );
-    lab(
-        G3,
-        'Laplacian of Gaussian (LoG)',
-        '216–226',
-        'The Laplacian is a second derivative summed across both image axes. Smooth first to reduce noise, then calculate the Laplacian. An edge can occur where the response changes sign; a minimum crossing strength rejects weak changes.',
-        '∇²I ≈ left + right + top + bottom − 4 center',
-        'Increase sigma to reveal larger structures. Increase crossing strength to reject weak edges.',
-        [R('sigma','Gaussian sigma',.5,4,.1,1),R('t','Crossing strength',1,80,1,8)],
-        logEdges,
-        [gaussian,laplace,correlate,mapPixels]
-    );
-    lab(
-        G4,
-        'Aliasing and downsampling',
-        '240–248',
-        'When a high-resolution image is sampled too sparsely, fine patterns can turn into misleading new patterns. Low-pass filtering before downsampling removes some detail that the smaller grid cannot represent.',
-        'Low-pass filter → subsample',
-        'Use a cat with fine fur or the optional synthetic scene with its striped pattern. Increase the sampling factor and compare both results.',
-        [R('factor','Downsampling factor',2,20,1,5),R('sigma','Pre-filter sigma',.5,8,.5,2.5)],
-        aliasing,
-        [gaussian,resize]
-    );
-    lab(
-        G4,
-        'Gaussian pyramid',
-        '249–255',
-        'A Gaussian pyramid stores progressively smaller and smoother copies of an image. Each level is blurred with the lecture’s separable [1,4,6,4,1]/16 kernel and then downsampled by two. Coarse levels retain general shapes while fine details disappear.',
-        'G[l+1] = downsample(Gaussian(G[l]))',
-        'Increase the number of levels and compare what each scale preserves.',
-        [R('level','Pyramid levels',1,5,1,3)],
-        gaussPyrLab,
-        [pyramid,down,gaussian]
-    );
-    lab(
-        G4,
-        'Laplacian pyramid and reconstruction',
-        '256–264',
-        'A Laplacian pyramid stores the detail lost between consecutive Gaussian levels, plus the smallest residual image. Reconstruct by expanding the coarser image and adding back each detail band. This example uses bilinear expansion consistently in decomposition and reconstruction.',
-        'L[l] = G[l] − expand(G[l+1]); G[l] = L[l] + expand(G[l+1])',
-        'Set band gain to zero to remove one scale; set it back to one for reconstruction.',
-        [R('level','Pyramid levels',1,5,1,4),R('band','Selected detail band',1,5,1,1),R('gain','Selected band gain',0,3,.1,1)],
-        lapPyrLab,
-        [pyramid,lapPyramid,expand,mapPixels]
-    );
-    lab(
-        G4,
-        'Multiresolution image blending',
-        '265–267',
-        'A hard seam between two images looks unnatural. Blend matching Laplacian bands using progressively blurred masks, then reconstruct. Fine details transition narrowly, while broad brightness differences transition more gradually.',
-        'Lmix = mask × LA + (1−mask) × LB',
-        'Use the second cat or upload another image. Increase pyramid levels to soften the seam.',
-        [R('level','Pyramid levels',1,5,1,4),R('seam','Seam position (%)',0,100,1,50)],
-        pyramidBlend,
-        [pyramid,lapPyramid,expand,mapPixels,resize],
-        true
-    );
-    lab(
-        G4,
-        'Hybrid images',
-        '268',
-        'A hybrid combines low frequencies from one image with high frequencies from another. From far away, low-frequency structure tends to dominate; close up, fine details become visible.',
-        'Hybrid = lowpass(A) + gain × (B − lowpass(B))',
-        'Upload a second image, adjust sigma and detail gain, then move farther from the screen.',
-        [R('sigma','Frequency separation sigma',.5,8,.5,3),R('gain','Detail gain',0,3,.1,1)],
-        hybrid,
-        [gaussian,shift,mapPixels,resize],
-        true
-    );
-    lab(
-        G4,
-        'Gabor filter',
-        '269–272',
-        'A Gabor filter is a sinusoidal pattern multiplied by a Gaussian envelope. It responds strongly to textures and edges at selected orientations and spatial frequencies. The demonstration uses a zero-mean, normalized real-valued kernel.',
-        'G(x,y) = exp(−(x²+y²)/(2σ²)) cos(2πxθ/λ)',
-        'Rotate the orientation and change wavelength while looking at stripes and edges.',
-        [R('angle','Orientation (degrees)',0,180,5,0),R('wave','Wavelength (pixels)',2,18,.5,6),R('sigma','Envelope sigma',1,4,.5,2)],
-        gabor,
-        [correlate,mapPixels]
-    );
-    lab(
-        G5,
-        'Template matching: SAD, SSD and NCC',
-        '273–312',
-        'A template is a small patch used to search a larger image. Slide the patch across every possible position and compare the corresponding pixels. SAD sums absolute differences, SSD sums squared differences, and normalized cross-covariance (NCC here) compares zero-mean normalized patterns.',
-        'SAD = Σ|F−T|; SSD = Σ(F−T)²; NCC cost = 1−correlation',
-        'Move the selected patch into a distinctive area. Compare metrics or upload a different search image. Matching uses a reduced grayscale image for speed.',
-        [R('x','Template horizontal position (%)',0,100,1,40),R('y','Template vertical position (%)',0,100,1,35),R('size','Template width (pixels)',5,22,1,13),S('metric','Match criterion',['SAD','SSD','NCC'],'SSD')],
-        templateMatch,
-        [resize,crop,shift,maxValue],
-        true
-    );
-    lab(
-        G5,
-        'Harris corner detector',
-        '327–350',
-        'Imagine moving a small window around a point. If brightness changes strongly in two independent directions, it is likely a corner; if it changes in only one direction, it is likely an edge. Harris measures this with a matrix of locally averaged gradient products, then selects local response peaks. The lecture uses det(M)/trace(M) (p. 342); minimum eigenvalue and the classical det(M) − k trace(M)² are also available for comparison.',
-        'M = [ΣIx², ΣIxIy; ΣIxIy, ΣIy²]; lecture score = det(M)/trace(M)',
-        'Lower the response threshold to detect more corners. Increase integration sigma to change the neighborhood scale.',
-        [S('method','Corner score',['Lecture det/trace','Minimum eigenvalue','Classical Harris']),R('sigma','Integration sigma',.5,4,.1,1.4),R('k','Classical Harris k only',.02,.1,.005,.04),R('t','Response threshold (%)',.1,30,.1,2)],
-        harris,
-        [sobel,gaussian,mapPixels,localPeaks]
-    );
-    lab(
-        G5,
-        'Difference of Gaussians / blob response',
-        '351–377',
-        'Subtracting two differently blurred images emphasizes structures within a band of sizes. Strong positive or negative responses can indicate blob-like structures. Full SIFT compares extrema across position and scale; this experiment detects peaks at one selected scale.',
-        'DoG = Gσ * I − Gkσ * I',
-        'Change sigma and observe which sizes of features produce stronger responses.',
-        [R('sigma','Sigma',.6,6,.2,2),R('ratio','Scale ratio',1.2,2.5,.1,1.6),R('t','Peak threshold (%)',1,60,1,25)],
-        dog,
-        [gaussian,mapPixels,localPeaks]
-    );
-    lab(
-        G5,
-        'FAST corner detection',
-        '393–397',
-        'FAST examines a circle of 16 pixels around a candidate. If a sufficiently long consecutive arc is much brighter or darker than the center, the candidate is distinctive. This lab implements the direct segment test rather than the learned acceleration tree.',
-        'A consecutive arc of n ring pixels exceeds center ± threshold.',
-        'Raise the brightness threshold or arc length to make the detector more selective.',
-        [R('t','Intensity threshold',5,100,1,25),R('arc','Consecutive pixels',9,16,1,12)],
-        fastCorners,
-        [localPeaks]
-    );
-    lab(
-        G5,
-        'BRIEF descriptor and Hamming distance',
-        '398–402, 423–428',
-        'A descriptor encodes a local patch for matching. BRIEF compares pairs of intensities to create a binary string. Two descriptors are similar when few bits disagree. This example uses fixed random pairs; ORB adds orientation compensation, not implemented here.',
-        'bit = 1 if I(a) < I(b); Hamming = number of unequal bits',
-        'Move the patch, change its size or upload a second image and manually align the corresponding patch using offsets.',
-        [R('x','Patch X (%)',10,90,1,45),R('y','Patch Y (%)',10,90,1,45),R('radius','Patch radius',3,20,1,9),R('dx','Horizontal offset',-30,30,1,12),R('dy','Vertical offset',-30,30,1,5)],
-        brief,
-        [randomGenerator,gaussian,shift],
-        true
-    );
-    lab(
-        G6,
-        'Affine transformation',
-        '437–457',
-        'Translation moves an image, rotation turns it, scaling changes its size and shearing slants it. To avoid holes in the output, visit each destination pixel and calculate the source position using the inverse mapping. Interpolation estimates values between pixels.',
-        'x′ = A x + t; x = A⁻¹(x′ − t)',
-        'Rotate by 30° and compare nearest-neighbor and bilinear interpolation.',
-        [R('angle','Rotation (degrees)',-180,180,1,20),R('scale','Uniform scale',.3,2,.05,1),R('shear','Horizontal shear',-.8,.8,.05,0),R('tx','Horizontal shift',-100,100,1,0),R('ty','Vertical shift',-100,100,1,0),S('interp','Interpolation',['Bilinear','Nearest neighbor'])],
-        affine,
-        [sample]
-    );
-    lab(
-        G6,
-        'Projective transformation / homography',
-        '458–460',
-        'A projective transformation can make parallel lines appear to converge, similar to viewing a flat poster at an angle. Unlike an affine transform, it divides coordinates by a position-dependent homogeneous scale. This is a one-parameter example, not homography estimation.',
-        'x′ = x/(1 + kx); y′ = y/(1 + kx) (normalized coordinates)',
-        'Move the perspective slider in either direction and inspect straight lines in the scene.',
-        [R('tilt','Perspective tilt',-.8,.8,.02,.35)],
-        projective,
-        [sample]
-    );
-    lab(
-        G6,
-        'RANSAC line fitting',
-        '471–515',
-        'RANSAC repeatedly selects a tiny random subset of points, proposes a model and counts the points that agree within a tolerance. The best consensus is retained, so unrelated edges can be treated as outliers. Here candidate points come from Sobel edges.',
-        'distance = |nx x + ny y − ρ|; retain largest inlier set',
-        'Reduce iterations to see an unreliable fit, then increase iterations. Change inlier distance to see the consensus grow.',
-        [R('edge','Edge threshold',10,130,1,45),R('iter','Random trials',1,250,1,80),R('tol','Inlier tolerance (pixels)',.5,8,.5,2)],
-        ransac,
-        [edgePoints,randomGenerator,sobel]
-    );
-    // Additional educational experiments: the same math is shown in Python below each lab.
+
+
+
+
+
+    // --- Image averaging, descriptors, feature matching and stitching ---
     function multiImage(im,p){let b=addNoise(im,p.noise,'Gaussian'),sum=Float32Array.from(b.data);for(let j=1;j<p.n;j++){let rng=randomGenerator(42+j),a=mapPixels(im,v=>clamp(v+p.noise*Math.sqrt(-2*Math.log(Math.max(rng(),1e-9)))*Math.cos(2*Math.PI*rng())));for(let i=0;i<sum.length;i++)sum[i]+=a.data[i];}let avg=image(im.w,im.h,Float32Array.from(sum,v=>v/p.n));return result([view('One noisy exposure',b),view('Average of exposures',avg)],`${p.n} independent simulated exposures`);}
-    function otherEdges(im,p){let k=p.method==='Prewitt'?[[[-1,0,1],[-1,0,1],[-1,0,1]],[[-1,-1,-1],[0,0,0],[1,1,1]]]:[[[0,0,0],[0,1,0],[0,0,-1]],[[0,0,0],[0,0,1],[0,-1,0]]],a=correlate(im,k[0]),b=correlate(im,k[1]),m=mapPixels(a,(v,i)=>Math.hypot(v,b.data[i])/(p.method==='Prewitt'?3:1));return result([view('Gradient magnitude',m),view('Thresholded edges',mapPixels(m,v=>v>=p.t?255:0))]);}
-    function siftDemo(im,p){let cx=Math.round((im.w-1)*p.x/100),cy=Math.round((im.h-1)*p.y/100),a=gaussian(im,p.sigma),g=sobel(a),hist=Array(128).fill(0),theta=p.angle*Math.PI/180;for(let j=0;j<16;j++)for(let i=0;i<16;i++){let x=cx+i-8,y=cy+j-8,u=at(g.gx,x,y),v=at(g.gy,x,y),ang=(Math.atan2(v,u)-theta+4*Math.PI)%(2*Math.PI),bin=Math.floor(ang*8/(2*Math.PI));hist[(Math.floor(j/4)*4+Math.floor(i/4))*8+bin]+=Math.hypot(u,v);}let norm=Math.hypot(...hist)||1;hist=hist.map(v=>v/norm);let marks=[{rect:[cx-8,cy-8,16,16]}];for(let i=1;i<4;i++){marks.push({line:[cx-8+i*4,cy-8,cx-8+i*4,cy+8]},{line:[cx-8,cy-8+i*4,cx+8,cy-8+i*4]});}return result([view('16 × 16 patch with 4 × 4 cells',im,marks),view('Selected patch',crop(a,cx-8,cy-8,16,16)),{label:'128 gradient-histogram entries',plot:hist}],`16 cells × 8 bins = 128; orientation offset ${p.angle}° (simplified descriptor, no automatic scale or rotation alignment)`);}
-    function harrisPoints(im,threshold=2){let {gx,gy}=sobel(im),a=gaussian(mapPixels(gx,v=>v*v),1.4),b=gaussian(mapPixels(gy,v=>v*v),1.4),c=gaussian(mapPixels(gx,(v,i)=>v*gy.data[i]),1.4),r=mapPixels(a,(v,i)=>(v*b.data[i]-c.data[i]**2)/(v+b.data[i]+1e-9));return localPeaks(r,maxValue(r.data)*threshold/100,4).filter(q=>q.x>=5&&q.y>=5&&q.x<im.w-5&&q.y<im.h-5).slice(0,100);}
-    function patchVector(im,q){let d=[];for(let y=-4;y<=4;y++)for(let x=-4;x<=4;x++)d.push(at(im,q.x+x,q.y+y));let mean=d.reduce((a,b)=>a+b,0)/d.length;d=d.map(v=>v-mean);let n=Math.hypot(...d)||1;return d.map(v=>v/n);}
-    function featurePairs(a,b,ratio){let A=harrisPoints(a),B=harrisPoints(b),bv=B.map(q=>patchVector(b,q)),pairs=[];for(let q of A){let v=patchVector(a,q),ds=bv.map((d,i)=>({i,d:Math.sqrt(d.reduce((s,x,j)=>s+(x-v[j])**2,0))})).sort((a,b)=>a.d-b.d);if(ds.length>=2&&ds[1].d>1e-9&&ds[0].d/ds[1].d<ratio)pairs.push([q,B[ds[0].i]]);}return pairs;}
-    function pairView(a,b,pairs){let o=image(a.w+b.w,Math.max(a.h,b.h));for(let y=0;y<o.h;y++)for(let x=0;x<o.w;x++)o.data[y*o.w+x]=x<a.w?at(a,x,y):at(b,x-a.w,y);return view('Correspondences (normalized patch descriptors)',o,pairs.map(([q,r])=>({line:[q.x,q.y,a.w+r.x,r.y]})));}
-    function featureMatchDemo(im,p,src,second){let b=second?resize(gray(second),im.w,im.h):shift(im,p.dx,p.dy),pairs=featurePairs(im,b,p.ratio);return result([pairView(im,b,pairs)],`${pairs.length} matches pass nearest/second-nearest ratio; raw normalized patches are not rotation invariant.`);}
-    function stitchDemo(im,p){let w=Math.max(1,Math.round(im.w*.72)),overlap=2*w-im.w;if(overlap<12)return result([view('Image too narrow for overlap',im)],'Use a larger image.');let a=crop(im,0,0,w,im.h),b=crop(im,im.w-w,0,w,im.h);b=mapPixels(b,v=>clamp(v+p.bright));let pairs=featurePairs(a,b,p.ratio),best=[];for(let [q,r] of pairs){let dx=q.x-r.x,dy=q.y-r.y,inl=pairs.filter(([u,v])=>Math.hypot(u.x-v.x-dx,u.y-v.y-dy)<=2);if(inl.length>best.length)best=inl;}if(!best.length)return result([view('Left crop',a),view('Right crop',b),pairView(a,b,pairs)],'No reliable translation. Try a larger ratio or a textured image.');let dx=Math.round(best.reduce((s,[q,r])=>s+q.x-r.x,0)/best.length),dy=Math.round(best.reduce((s,[q,r])=>s+q.y-r.y,0)/best.length),x0=Math.min(0,dx),y0=Math.min(0,dy),x1=Math.max(a.w,dx+b.w),y1=Math.max(a.h,dy+b.h),o=image(x1-x0,y1-y0);for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){let va=x>=0&&x<a.w&&y>=0&&y<a.h,vb=x>=dx&&x<dx+b.w&&y>=dy&&y<dy+b.h,t=clamp((x-dx)/Math.max(1,p.feather),0,1);o.data[(y-y0)*o.w+x-x0]=va&&vb?(1-t)*at(a,x,y)+t*at(b,x-dx,y-dy):va?at(a,x,y):vb?at(b,x-dx,y-dy):0;}return result([view('Left crop',a),view('Right crop',b),pairView(a,b,best),view('Aligned + feathered composite',o)],`${best.length} consensus matches; estimated offset (${dx}, ${dy}) px; translation-only stitching of two overlapping crops.`);}
-    function leastSquaresDemo(im,p){let pts=edgePoints(im,p.edge);if(pts.length<2)return result([view('No fit',im)],'Not enough edge pixels.');let mx=pts.reduce((s,q)=>s+q.x,0)/pts.length,my=pts.reduce((s,q)=>s+q.y,0)/pts.length,a=0,b=0,c=0;for(let q of pts){let x=q.x-mx,y=q.y-my;a+=x*x;b+=x*y;c+=y*y;}let theta=.5*Math.atan2(2*b,a-c),nx=-Math.sin(theta),ny=Math.cos(theta),rho=nx*mx+ny*my;return result([view('Orthogonal least-squares line (PCA)',im,[...pts.map(q=>({dot:[q.x,q.y,1]})),{polar:[rho,Math.atan2(ny,nx)]}])],`${pts.length} edge samples; principal direction ${(theta*180/Math.PI).toFixed(1)}°; all points influence fit.`);}
-    function pinholeDemo(im,p){let o=image(im.w,im.h),cx=(im.w-1)/2,cy=(im.h-1)/2,scale=p.f/p.z/100;for(let y=0;y<o.h;y++)for(let x=0;x<o.w;x++){let u=(x-cx)/scale+cx,v=(y-cy)/scale+cy;o.data[y*o.w+x]=u>=0&&u<im.w-1&&v>=0&&v<im.h-1?sample(im,u,v):0;}return result([view('Projection of flat photo at chosen distance',o)],`Relative projected size ${(scale*100).toFixed(0)}%; synthetic fronto-parallel plane, not depth estimation.`);}
-    function radialDemo(im,p){let o=image(im.w,im.h),cx=(im.w-1)/2,cy=(im.h-1)/2,s=Math.max(cx,cy,1);for(let y=0;y<o.h;y++)for(let x=0;x<o.w;x++){let u=(x-cx)/s,v=(y-cy)/s,r2=u*u+v*v,f=1+p.k*r2,a=cx+s*u*f,b=cy+s*v*f;o.data[y*o.w+x]=a>=0&&a<im.w-1&&b>=0&&b<im.h-1?sample(im,a,b):0;}return result([view('Radial inverse-map warp',o)],'One radial coefficient; demonstration, not calibration from a photo.');}
-    function photometricDemo(im,p){let views=[],a=im.w,b=im.h,nx=image(a,b),ny=image(a,b),nz=image(a,b),L=[[-.6,0,.8],[.6,0,.8],[0,.6,.8]],obs=L.map(()=>image(a,b));for(let y=0;y<b;y++)for(let x=0;x<a;x++){let i=y*a+x,u=(2*x/Math.max(1,a-1)-1)*p.slope,v=(2*y/Math.max(1,b-1)-1)*p.slope,n=Math.hypot(u,v,1),al=im.data[i]/255;for(let j=0;j<3;j++)obs[j].data[i]=255*al*Math.max(0,(L[j][0]*u+L[j][1]*v+L[j][2])/n);let X=(obs[1].data[i]-obs[0].data[i])/1.2,Y=(obs[2].data[i]-(obs[1].data[i]+obs[0].data[i])/2)/.6,Z=(obs[1].data[i]+obs[0].data[i])/1.6,d=Math.hypot(X,Y,Z)||1;nx.data[i]=128+127*X/d;ny.data[i]=128+127*Y/d;nz.data[i]=255*Z/d;}return result([...obs.map((o,i)=>view('Simulated lighting '+(i+1),o)),view('Recovered normal X',nx),view('Recovered normal Y',ny),view('Recovered normal Z',nz)],'Known synthetic normals and light directions; uploaded photo supplies albedo, not measured shape.');}
-    function neuronDemo(im,p){let a=resize(im,Math.min(120,im.w),Math.max(1,Math.round(im.h*Math.min(120,im.w)/im.w))),w=p.weight,b=p.bias,loss=[];for(let j=0;j<p.steps;j++){let dw=0,db=0,e=0;for(let v of a.data){let x=v/255,t=x>=p.split/255?1:0,z=w*x+b,y=1/(1+Math.exp(-z));dw+=(y-t)*x;db+=y-t;e-=t*Math.log(y+1e-9)+(1-t)*Math.log(1-y+1e-9);}loss.push(e/a.data.length);w-=p.lr*dw/a.data.length;b-=p.lr*db/a.data.length;}let o=mapPixels(a,v=>255/(1+Math.exp(-(w*v/255+b))));return result([view('Neuron output probability',o),{label:'Binary cross-entropy by training step',plot:loss,linePlot:true}],`Learned w=${w.toFixed(2)}, b=${b.toFixed(2)}; toy intensity labels, not cat recognition.`);}
-    function lkDemo(im,p,src,second){let b=second?resize(gray(second),im.w,im.h):shift(im,p.dx,p.dy),a=gaussian(im,1),bb=gaussian(b,1),g=sobel(a),marks=[],sum=0,good=0;for(let y=p.r+5;y<im.h-p.r-5;y+=p.step)for(let x=p.r+5;x<im.w-p.r-5;x+=p.step){let A=0,B=0,C=0,D=0,E=0;for(let j=-p.r;j<=p.r;j++)for(let i=-p.r;i<=p.r;i++){let u=x+i,v=y+j,gx=at(g.gx,u,v)/8,gy=at(g.gy,u,v)/8,it=at(bb,u,v)-at(a,u,v);A+=gx*gx;B+=gy*gy;C+=gx*gy;D-=gx*it;E-=gy*it;}let det=A*B-C*C,min=(A+B-Math.hypot(A-B,2*C))/2;if(min<p.min||det<=1e-9)continue;let u=(B*D-C*E)/det,v=(A*E-C*D)/det;marks.push({line:[x,y,x+u*p.gain,y+v*p.gain]},{dot:[x,y,1.3]});sum+=Math.hypot(u,v);good++;}return result([view('Second frame',b),view('Estimated flow vectors (scaled for visibility)',im,marks)],`${good} well-conditioned windows; mean magnitude ${good?(sum/good).toFixed(2):'—'} px; single-step LK, small motion only.`);}
-    const G8='08 · Motion analysis';
-    lab(
-        G1,
-        'Image averaging and subtraction',
-        '108–120',
-        'Repeated observations of the same scene contain independent noise. Averaging them reduces random fluctuations. Subtraction shows what changed or what error remains.',
-        'Average = (I₁ + … + Iₙ)/n',
-        'Increase the number of exposures and watch the difference image approach gray.',
-        [R('noise','Noise standard deviation',0,60,1,25),R('n','Number of exposures',1,16,1,6)],
-        multiImage
-    );
-    lab(
-        G5,
-        'SIFT-style gradient descriptor',
-        '380–392',
-        'A 16 × 16 neighborhood is divided into sixteen 4 × 4 cells. Each cell accumulates gradient magnitudes in eight orientation bins, forming 128 values. This isolates the descriptor idea; full SIFT adds scale selection, orientation alignment and interpolation.',
-        '16 cells × 8 orientation bins = 128 values',
-        'Move the patch to an eye, whisker or smooth area. Observe how the histogram changes.',
-        [R('x','Patch X (%)',0,100,1,50),R('y','Patch Y (%)',0,100,1,45),R('sigma','Pre-smoothing sigma',.5,3,.1,1),R('angle','Orientation reference (°)',0,360,5,0)],
-        siftDemo
-    );
-    lab(
-        G5,
-        'Feature matching and ratio test',
-        '412–436',
-        'Detect corners in both images, normalize their local patches, compare Euclidean distances, and accept the nearest match only when it is substantially closer than the second nearest.',
-        'Accept if d₁/d₂ < ratio',
-        'Move the synthetic second image and adjust the ratio; upload a related image to test real matches.',
-        [R('dx','Synthetic shift X',-25,25,1,12),R('dy','Synthetic shift Y',-25,25,1,5),R('ratio','Maximum distance ratio',.3,.99,.01,.8)],
-        featureMatchDemo,
-        [],
-        true
-    );
-    lab(
-        G5,
-        'Image compositing / stitching',
-        '315–324, 471–515',
-        'Two overlapping crops of the uploaded image are matched with corner descriptors. A translation consensus rejects inconsistent matches, then the crops are aligned and feathered. This is a simplified translation-only version of the full homography pipeline.',
-        'Detect → describe → match → consensus → warp → blend',
-        'Change brightness mismatch, ratio or feather width. Try a textured photo.',
-        [R('bright','Second crop brightness',-50,50,1,12),R('ratio','Match ratio',.4,.99,.01,.85),R('feather','Feather width (pixels)',1,80,1,35)],
-        stitchDemo
-    );
-    // Preserve a coherent chapter sequence after adding experiments.
-    labs.sort((a,b)=>a.group.localeCompare(b.group));
+    function siftDemo(im,p) {
+        const cx=im.w>=16?clamp(Math.round((im.w-1)*p.x/100),8,im.w-8):Math.floor(im.w/2);
+        const cy=im.h>=16?clamp(Math.round((im.h-1)*p.y/100),8,im.h-8):Math.floor(im.h/2);
+        const patch=crop(im,cx-8,cy-8,16,16),g=pythonSobel(patch),hist=Array(128).fill(0);
+        for(let r=0;r<16;r++)for(let c=0;c<16;c++){
+            const i=r*16+c,angle=(Math.atan2(g.gy.data[i],g.gx.data[i])*180/Math.PI+360)%360;
+            hist[(Math.floor(r/4)*4+Math.floor(c/4))*8+Math.floor(angle/45)]+=g.mag.data[i];
+        }
+        const norm=Math.hypot(...hist)+1e-9,descriptor=hist.map(v=>v/norm);
+        const big=resize(patch,320,320,false),marks=[];
+        for(let r=0;r<4;r++)for(let c=0;c<4;c++){
+            const values=hist.slice((r*4+c)*8,(r*4+c+1)*8),angle=values.indexOf(Math.max(...values))*Math.PI/4;
+            const x=c*80+40,y=r*80+40;marks.push({line:[x,y,x+25*Math.cos(angle),y+25*Math.sin(angle)]});
+            if(c)marks.push({line:[c*80,r*80,c*80,(r+1)*80]});if(r)marks.push({line:[c*80,r*80,(c+1)*80,r*80]});
+        }
+        return result([view('Selected patch location',im,[{rect:[cx-8,cy-8,16,16]}]),view('Dominant direction in each cell',big,marks),{label:'128 normalized histogram values',plot:descriptor}],`Descriptor length: ${descriptor.length}; 16 cells × 8 directions. This is the supplied SIFT-style patch descriptor.`);
+    }
+    // Feature extraction and projective geometry shared by the last three demos.
+    // OpenCV SIFT is not included: use local gradient histograms (128 values) and
+    // spatially separated corner candidates, with L2 distance like BFMatcher.
+        function gradientFeatures(im) {
+        const g=pythonSobel(im);
+        const xx=cvGaussian(mapPixels(g.gx,v=>v*v),1,2),yy=cvGaussian(mapPixels(g.gy,v=>v*v),1,2),xy=cvGaussian(mapPixels(g.gx,(v,i)=>v*g.gy.data[i]),1,2);
+        const response=mapPixels(xx,(v,i)=>{const tr=v+yy.data[i];return v*yy.data[i]-xy.data[i]**2-.04*tr*tr;});
+        const candidates=localPeaks(response,Math.max(0,maxValue(response.data))*.0008,2).filter(q=>q.x>=9&&q.y>=9&&q.x<im.w-9&&q.y<im.h-9);
+        const selected=[];
+        for(const q of candidates){
+            if(selected.every(z=>Math.hypot(z.x-q.x,z.y-q.y)>=5))selected.push(q);
+            if(selected.length>=350)break;
+        }
+        return selected.map(q=>{
+            const hist=new Float64Array(128);
+            for(let r=0;r<16;r++)for(let c=0;c<16;c++){
+                const x=q.x+c-8,y=q.y+r-8,i=y*im.w+x;
+                const angle=(Math.atan2(g.gy.data[i],g.gx.data[i])+2*Math.PI)%(2*Math.PI),bin=Math.floor(angle*8/(2*Math.PI));
+                hist[(Math.floor(r/4)*4+Math.floor(c/4))*8+bin]+=g.mag.data[i];
+            }
+            const norm=Math.hypot(...hist)||1;
+            return {x:q.x,y:q.y,descriptor:Float64Array.from(hist,v=>v/norm)};
+        });
+    }
+    function matchDescriptors(a,b,ratio,limit=200) {
+        const A=gradientFeatures(a),B=gradientFeatures(b),matches=[];
+        if(B.length<(ratio===null?1:2))return matches;
+        for(const q of A){
+            let first=null,d1=Infinity,d2=Infinity;
+            for(const r of B){
+                let d=0;for(let i=0;i<128;i++){const diff=q.descriptor[i]-r.descriptor[i];d+=diff*diff;}
+                d=Math.sqrt(d);
+                if(d<d1){d2=d1;d1=d;first=r;}else if(d<d2)d2=d;
+            }
+            if(first&&(ratio===null||(d2>1e-10&&d1<ratio*d2)))matches.push({a:q,b:first,distance:d1});
+        }
+        return matches.sort((a,b)=>a.distance-b.distance).slice(0,limit);
+    }
+    // Hartley normalization improves the numerical stability of DLT.
+    function normalizePoints(points){
+        const cx=points.reduce((s,q)=>s+q[0],0)/points.length,cy=points.reduce((s,q)=>s+q[1],0)/points.length;
+        const mean=points.reduce((s,q)=>s+Math.hypot(q[0]-cx,q[1]-cy),0)/points.length;
+        if(mean<1e-8)throw Error('Degenerate matching points.');
+        const k=Math.SQRT2/mean;
+        return {T:[[k,0,-k*cx],[0,k,-k*cy],[0,0,1]],points:points.map(q=>[(q[0]-cx)*k,(q[1]-cy)*k])};
+    }
+    // The smallest eigenvector of A^T A is the right singular vector of A.
+    // A symmetric Jacobi solver keeps the entire website self-contained.
+    function smallestEigenvector(A){
+        const n=9,M=Array.from({length:n},()=>Array(n).fill(0));
+        for(const row of A)for(let i=0;i<n;i++)for(let j=i;j<n;j++)M[i][j]+=row[i]*row[j];
+        for(let i=0;i<n;i++)for(let j=0;j<i;j++)M[i][j]=M[j][i];
+        const V=Array.from({length:n},(_,i)=>Array.from({length:n},(_,j)=>i===j?1:0));
+        for(let sweep=0;sweep<24;sweep++){
+            let largest=0;
+            for(let p=0;p<n-1;p++)for(let q=p+1;q<n;q++){
+                const apq=M[p][q];largest=Math.max(largest,Math.abs(apq));if(Math.abs(apq)<1e-12)continue;
+                const theta=.5*Math.atan2(2*apq,M[q][q]-M[p][p]),c=Math.cos(theta),s=Math.sin(theta),app=M[p][p],aqq=M[q][q];
+                M[p][p]=c*c*app-2*s*c*apq+s*s*aqq;M[q][q]=s*s*app+2*s*c*apq+c*c*aqq;M[p][q]=M[q][p]=0;
+                for(let k=0;k<n;k++){
+                    if(k!==p&&k!==q){const x=M[k][p],y=M[k][q];M[k][p]=M[p][k]=c*x-s*y;M[k][q]=M[q][k]=s*x+c*y;}
+                    const x=V[k][p],y=V[k][q];V[k][p]=c*x-s*y;V[k][q]=s*x+c*y;
+                }
+            }
+            if(largest<1e-10)break;
+        }
+        const eig=M.map((r,i)=>({value:r[i],index:i})).sort((a,b)=>a.value-b.value);
+        if(eig[1].value<1e-9*Math.max(1,Math.abs(eig.at(-1).value)))throw Error('Degenerate point arrangement.');
+        return V.map(row=>row[eig[0].index]);
+    }
+    function fitHomography(matches){
+        if(matches.length<4)throw Error('At least four matches are required.');
+        const a=normalizePoints(matches.map(m=>[m.a.x,m.a.y])),b=normalizePoints(matches.map(m=>[m.b.x,m.b.y]));
+        const A=[];
+        for(let i=0;i<matches.length;i++){
+            const [x,y]=a.points[i],[u,v]=b.points[i];
+            A.push([-x,-y,-1,0,0,0,u*x,u*y,u],[0,0,0,-x,-y,-1,v*x,v*y,v]);
+        }
+        // Four correspondences: fast exact null-space solve with h33=1.
+        // For the all-inlier refit use the homogeneous least-squares DLT.
+        let h;
+        if(matches.length===4){
+            try{h=[...solveLinear(A.map(row=>row.slice(0,8)),A.map(row=>-row[8])),1];}
+            catch(e){h=smallestEigenvector(A);}
+        }else h=smallestEigenvector(A);
+        let H=multiply3(inverse3(b.T),multiply3([h.slice(0,3),h.slice(3,6),h.slice(6,9)],a.T));
+        const norm=Math.abs(H[2][2])>1e-10?H[2][2]:Math.hypot(...H.flat());
+        H=H.map(row=>row.map(v=>v/norm));inverse3(H);return H;
+    }
+    function homographyRansac(matches,tolerance,trials){
+        if(matches.length<4)throw Error('Not enough matches.');
+        const rng=randomGenerator(0);let best=[],bestCount=0,bestError=Infinity;
+        for(let i=0;i<trials;i++){
+            const indices=new Set();while(indices.size<4)indices.add(Math.floor(rng()*matches.length));
+            let H;try{H=fitHomography([...indices].map(j=>matches[j]));}catch(e){continue;}
+            let count=0,total=0;
+            const inliers=matches.map(m=>{
+                const q=transformPoint(H,m.a.x,m.a.y);if(!q)return false;
+                const error=Math.hypot(q[0]-m.b.x,q[1]-m.b.y);
+                if(error<tolerance){count++;total+=error;return true;}return false;
+            });
+            if(count>bestCount||(count===bestCount&&total<bestError)){best=inliers;bestCount=count;bestError=total;}
+        }
+        if(bestCount<4)throw Error('RANSAC found fewer than four inliers.');
+        const H=fitHomography(matches.filter((_,i)=>best[i]));
+        return {H,inliers:best};
+    }
+    function geometryPair(src,second,p,stitch){
+        if(second)return {a:src,b:second};
+        if(stitch){
+            const w=Math.max(1,Math.round(src.w*.72));
+            return {a:colorCrop(src,0,0,w,src.h),b:colorBrightness(colorCrop(src,src.w-w,0,w,src.h),p.bright)};
+        }
+        // Known synthetic second view: projective tilt plus a small translation.
+        // H is still estimated from actual descriptor matches, not from this ground truth.
+        const tilt=p.tilt||0,w=src.w,h=src.h;
+        const P=cornersOf(src),Q=[[5+tilt*w*.08,4],[w-9-tilt*w*.08,7+tilt*h*.06],[w-5,h-6],[7,h-5]];
+        const H=computeH(P,Q);
+        return {a:src,b:warpColor(src,H,w,h)};
+    }
 
-    function epipolarDemo(im,p,src,second){let b=second?resize(gray(second),im.w,im.h):shift(im,-p.disp),x=Math.round((im.w-1)*p.x/100),y=Math.round((im.h-1)*p.y/100),u=x-p.disp;return result([view('Left point',im,[{dot:[x,y,3]},{line:[0,y,im.w-1,y]}]),view('Right epipolar line',b,[{line:[0,y,b.w-1,y]},...(!second&&u>=0?[{dot:[u,y,3]}]:[])])],`Rectified cameras: corresponding point lies on row ${y}. ${second?'Uploaded pair must already be rectified.':'Synthetic horizontal shift; dot marks known correspondence.'}`);}
-    function softmaxDemo(im,p){let out=[image(im.w,im.h),image(im.w,im.h),image(im.w,im.h)],ent=image(im.w,im.h);for(let i=0;i<im.data.length;i++){let x=im.data[i]/255,logits=[p.strength*(.5-x),p.strength*(.25-Math.abs(x-.5)),p.strength*(x-.5)+p.bias].map(v=>v/p.temp),m=Math.max(...logits),a=logits.map(v=>Math.exp(v-m)),s=a.reduce((u,v)=>u+v,0);for(let j=0;j<3;j++)out[j].data[i]=255*a[j]/s;ent.data[i]=-255*a.reduce((u,v)=>u+v/s*Math.log(v/s+1e-12),0)/Math.log(3);}return result([...out.map((o,j)=>view(['Dark class probability','Midtone class probability','Bright class probability'][j],o)),view('Uncertainty (entropy)',ent)],'Three illustrative intensity logits, not trained object classes; probabilities sum to one.');}
-    function upsampleDemo(im,p){let a=pyramid(im,p.level).at(-1),b=resize(a,im.w,im.h,p.method==='Bilinear');return result([view('Low-resolution representation',a),view('Upsampled representation',b),view('Lost detail (gray = zero)',mapPixels(im,(v,i)=>128+v-b.data[i]))],'Decoder-style spatial upsampling; not a trained autoencoder or U-Net.');}
-    labs.sort((a,b)=>a.group.localeCompare(b.group));
+    function pairView(a,b,pairs,label='Matching features') {
+        const out=image(a.w+b.w,Math.max(a.h,b.h));
+        for(let y=0;y<a.h;y++)for(let x=0;x<a.w;x++)out.data[y*out.w+x]=at(a,x,y);
+        for(let y=0;y<b.h;y++)for(let x=0;x<b.w;x++)out.data[y*out.w+a.w+x]=at(b,x,y);
+        return view(label,out,pairs.map(m=>({line:[m.a.x,m.a.y,a.w+m.b.x,m.b.y]})));
+    }
+    function featureMatchDemo(im,p,src,second) {
+        const a=im,b=second?gray(second):shift(im,p.dx,p.dy);
+        const matches=matchDescriptors(a,b,p.ratio,30);
+        return result([pairView(a,b,matches)],`${matches.length} best matches shown; 128-value gradient descriptors + Euclidean nearest/second-nearest ratio ${p.ratio}. Browser SIFT-style approximation.`);
+    }
+    function stitchDemo(im,p,src,second) {
+        const pair=geometryPair(src,second,p,true),a=gray(pair.a),b=gray(pair.b);
+        const matches=matchDescriptors(a,b,p.ratio,250);
+        const views=[view('Image 1',pair.a),view('Image 2 (reference)',pair.b)];
+        if(matches.length<4)return result([...views,pairView(a,b,matches)],'Not enough matching features. Try overlapping images or adjust the ratio.');
+        try{
+            const fit=homographyRansac(matches,p.tol,p.iter);
+            const inliers=matches.filter((_,i)=>fit.inliers[i]);
+            const H=fit.H, all=[...safeWarpCorners(pair.a,H),...cornersOf(pair.b)];
+            const minX=Math.floor(Math.min(...all.map(q=>q[0]))),minY=Math.floor(Math.min(...all.map(q=>q[1])));
+            const maxX=Math.ceil(Math.max(...all.map(q=>q[0]))),maxY=Math.ceil(Math.max(...all.map(q=>q[1])));
+            const w=maxX-minX+1,h=maxY-minY+1;
+            if(w<1||h<1||w*h>1200000||w>4*(pair.a.w+pair.b.w)||h>4*(pair.a.h+pair.b.h))throw Error('Estimated panorama is too large; likely poor correspondences. Try a stricter ratio or different photos.');
+            const T=[[1,0,-minX],[0,1,-minY],[0,0,1]];
+            const first=warpColor(pair.a,multiply3(T,H),w,h),secondWarp=warpColor(pair.b,T,w,h);
+            const rgba=new Uint8ClampedArray(w*h*4);
+            for(let i=0;i<w*h;i++){
+                const count=first.valid[i]+secondWarp.valid[i];rgba[4*i+3]=255;
+                if(count)for(let k=0;k<3;k++)rgba[4*i+k]=Math.floor((first.rgba[4*i+k]*first.valid[i]+secondWarp.rgba[4*i+k]*secondWarp.valid[i])/count);
+            }
+            const res=result([...views,pairView(a,b,inliers,'RANSAC inlier matches'),view('Stitched panorama (average overlap)',{w,h,rgba})],`${matches.length} ratio-test matches; ${inliers.length} inliers; panorama ${w} × ${h}.`);
+            res.extra='Homography H:\n'+fmtMat(H);return res;
+        }catch(e){return result([...views,pairView(a,b,matches)],e.message);}
+    }
 
-
-
-    const wanted=["pixels", "histogram", "profile", "multiImage", "boxFilter", "gaussianFilter", "kernelLab", "medianFilter", "sharpen", "derivatives", "canny", "logEdges", "aliasing", "gaussPyrLab", "lapPyrLab", "pyramidBlend", "hybrid", "gabor", "templateMatch", "harris", "dog", "fastCorners", "brief", "siftDemo", "featureMatchDemo", "stitchDemo", "affine", "projective", "ransac"];
-    const selected=wanted.map(n=>labs.find(l=>l.fn.name===n));labs.splice(0,labs.length,...selected);
-
-    const lookup=n=>labs.find(l=>l.fn.name===n);function set(n,desc,teach){let l=lookup(n);if(desc)l.description=desc;if(teach)l.teach=teach;}
-    lookup('multiImage').title='Image averaging';lookup('multiImage').description='Take several photographs of the same stationary scene. Every exposure contains a slightly different random error. Averaging corresponding pixels preserves the stable scene while positive and negative noise fluctuations tend to cancel.';lookup('multiImage').tryIt='Increase the number of exposures and observe the reduction in noise.';
-    function table(rows){return '<table>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</table>';}
-    set('pixels',null,'<h3>Pixels are numbers</h3><p>A grayscale pixel is one number. A color pixel contains three values: red, green and blue. Resolution tells us how many pixels are available; bit depth tells us how many shades each pixel can represent. With only one bit there are two shades. With eight bits there are 256.</p>');
-    set('boxFilter',null,'<h3>How the kernel works</h3><p>Place the matrix over a neighborhood, multiply each pixel by its corresponding weight, sum the products and write the result at the center. Every weight is equal. For a 3 × 3 window, each weight is 1/9. Increasing the window removes more noise but smears edges.</p>');
-    set('gaussianFilter',null,'<h3>What is a noise model?</h3><p>A noise model describes the random error added to an ideal photograph. Gaussian noise makes many pixels slightly brighter or darker, with most errors small and only a few large. Salt-and-pepper (impulse) noise replaces randomly selected pixels with black or white. The noise strength sets the standard deviation in Gaussian mode, or the percentage of corrupted pixels in impulse mode. The same corrupted input is used while changing sigma, so comparisons are fair.</p><h3>Why Gaussian weights?</h3><p>Neighbors near the center are more relevant than distant ones. Sigma controls how quickly the weights fall off. Normalize the kernel so the weights add to one. The changing matrix below shows these weights; larger sigma spreads weight across more pixels.</p>');
-    set('kernelLab',null,'<h3>Flip both axes</h3>'+table([['Original kernel','Flipped kernel'],['1 2 3<br>4 5 6<br>7 8 9','9 8 7<br>6 5 4<br>3 2 1']])+'<p>Correlation uses the original matrix. Convolution rotates it by 180°. Then both multiply and sum over the same neighborhood. The center remains in place. Symmetric kernels look identical after flipping, so their outputs agree.</p>');
-    set('medianFilter',null,'<h3>Replace the center with the middle value</h3>'+table([[20,22,21],[19,'<b>255</b>',23],[20,24,22]])+'<p>Sort the nine values: 19, 20, 20, 21, <b>22</b>, 22, 23, 24, 255. The fifth value is 22. The white noise pixel disappears. Unlike a weighted filter, a median window has no fixed kernel coefficients.</p>');
-    set('sharpen','Sharpening emphasizes edges and fine details. First isolate what changes rapidly, then add that detail to the original.','<h3>Matrix intuition</h3><p>A common Laplacian kernel subtracts four times the center from its four immediate neighbors. Subtracting that response from the original gives a sharpening matrix with center 5 and four neighbors −1. A flat area stays unchanged because the coefficients sum to one. The live experiment uses unsharp masking instead: subtract the Gaussian blur from the identity kernel, then add a scaled detail kernel to the identity. Its live effective matrix is below.</p>'+table([['Identity','Laplacian','Sharpening'],['0 0 0<br>0 1 0<br>0 0 0','0 1 0<br>1 −4 1<br>0 1 0','0 −1 0<br>−1 5 −1<br>0 −1 0']]) );
-    set('derivatives',null,'<h3>What the two matrices measure</h3><p>Gx subtracts the left column from the right column, emphasizing vertical edges. Gy subtracts the top row from the bottom row, emphasizing horizontal edges. The center row or column has weight zero. The magnitude combines both responses to detect edges in every direction. Gradient direction is perpendicular to the edge itself. The signed maps use gray for zero; the magnitude is scaled for display.</p>');
-    set('canny',null,'<h3>Follow the five intermediate outputs</h3><div class="step"><b>1. Gaussian smoothing:</b> Noise creates false gradients, so blur first.</div><div class="step"><b>2. Sobel:</b> Find the magnitude and angle of the intensity change. The angle points across the edge, not along it.</div><div class="step"><b>3. Non-maximum suppression:</b> Compare each gradient magnitude with the two neighbors along its gradient direction. Keep it only if it is a local maximum. A thick ridge becomes a thin edge.</div><div class="step"><b>4. Double threshold:</b> Above the high threshold is a strong edge (white). Between low and high is a weak candidate (gray). Below low is rejected (black).</div><div class="step"><b>5. Hysteresis:</b> Starting at strong edges, visit adjacent weak pixels. Keep those connected through a chain to a strong edge; discard isolated weak pixels. This preserves meaningful contours and removes many noise responses.</div>');
-    set('logEdges',null,'<h3>Why a zero crossing indicates an edge</h3><svg viewBox="0 0 500 292" role="img" aria-label="Step edge, Gaussian smoothed edge, first and second derivatives"><g fill="#526765" font-size="12"><text x="8" y="18">Original step</text><text x="8" y="90">Smoothed step</text><text x="8" y="162">First derivative</text><text x="8" y="234">Second derivative</text></g><g fill="none" stroke="#c8d6d0"><path d="M120 60H490 M120 132H490 M120 204H490 M120 255H490"/><path stroke-dasharray="4 4" d="M305 5V285"/></g><g stroke="#17665c" fill="none" stroke-width="2.5"><path d="M120 60H305V22H490"/><path d="M120 132H245 Q270 132 285 113 Q305 88 325 99 Q345 94 365 94H490"/><path d="M120 204H240 Q270 204 286 176 Q305 146 324 176 Q340 204 370 204H490"/><path d="M120 255H230 Q260 255 275 231 Q290 218 305 255 Q320 291 335 278 Q350 255 380 255H490"/></g><circle cx="305" cy="255" r="4" fill="#ca8240"/><text x="315" y="247" fill="#526765" font-size="11">zero crossing</text></svg><p>The first derivative peaks at the transition. The second derivative changes sign near the peak. In 2D, the Laplacian sums the second derivatives in x and y. Gaussian smoothing suppresses noisy sign changes; the crossing threshold rejects small changes. These curves are schematic.</p>');
-    set('gaussPyrLab',null,'<h3>Reduce, then repeat</h3><p>Blur with the 5 × 5 kernel below, keep every second row and column, and repeat. The width and height approximately halve, so each level has about one-quarter as many pixels. The displayed images preserve their relative sizes (with a minimum display size for tiny levels).</p>');
-    set('lapPyrLab',null,'<h3>Save what the Gaussian pyramid loses</h3><div class="step">1. Build Gaussian levels G0, G1, G2…</div><div class="step">2. Enlarge G1 to G0 size using interpolation. Subtract it from G0. The difference L0 stores the fine details that reduction discarded.</div><div class="step">3. Repeat between adjacent levels. Keep the smallest Gaussian image separately; it contains coarse structure.</div><div class="step">4. To reconstruct, expand the smallest image and add its saved detail. Expand again and add the next detail. Continue until the original size is reached.</div><p>Residuals can be negative. They are displayed with gray as zero, but the signed numbers are retained for reconstruction. At gain 1 the original is recovered.</p>');
-    set('pyramidBlend',null,'<h3>Why blend at different scales?</h3><p>A hard join creates a visible seam. Feathering averages over a narrow transition, which can create ghosting. A pyramid blend makes Gaussian pyramids of the mask and Laplacian pyramids of both images. At each level the mask selects and combines corresponding detail bands. Low frequencies blend over a broad region; high frequencies blend over a narrower region. Reconstruct from the blended bands.</p>');lookup('templateMatch').controls.push(R('bright','Search brightness',-80,80,5,0),R('contrast','Search contrast',.3,2,.1,1));lookup('pyramidBlend').controls.push(R('feather','Feather width (pixels)',1,100,1,30));
-    set('templateMatch',null,'<h3>Three ways to compare pixels</h3>'+table([['Template','Exact','Brighter'],['20 30<br>40 50','20 30<br>40 50','40 50<br>60 70'],['SAD','0','80'],['SSD','0','1600'],['NCC','1','1']])+'<p>SAD subtracts each pair, takes absolute values, then adds. SSD squares each difference before adding, penalizing large errors more. Both prefer the minimum and react to brightness changes. NCC subtracts each patch mean and divides the dot product by the product of the centered magnitudes. This ignores uniform brightness offsets and positive contrast changes. An NCC of +1 is an identical relative pattern; −1 is an inverted pattern. A constant patch has undefined NCC. The heatmap shows cost (1−NCC for NCC, average pixel error for SAD/SSD); darker is better. The chosen crop is the template, not an independently recognized object.</p>');
-    set('harris',null,'<h3>From gradients to corners</h3><p>Shift a small window: flat areas change little in every direction; edges change primarily across the edge; corners change strongly in both directions. Calculate Gx and Gy, square them and multiply them together, then smooth each product with a Gaussian. These three numbers form a 2 × 2 matrix at each pixel.</p>'+table([['Σ Gx²','Σ Gx Gy'],['Σ Gx Gy','Σ Gy²']])+'<p>Two small eigenvalues indicate flatness, one large and one small indicate an edge, and two large eigenvalues indicate a corner. Threshold the response and keep local maxima so one corner does not produce many detections.</p>');
-    set('fastCorners',null,'<h3>The 16-pixel ring</h3>'+table([['','','1','2','3','',''],['','16','','','','4',''],['15','','','','','','5'],['14','','','P','','','6'],['13','','','','','','7'],['','12','','','','8',''],['','','11','10','9','','']])+'<p>Compare each ring pixel to P. If a contiguous arc has at least the chosen number of pixels all brighter than P + threshold, or all darker than P − threshold, mark a candidate. The circle wraps around. This direct test is not a trained decision tree.</p>');
-    set('brief',null,'<h3>Binary comparisons</h3>'+table([['A','1','0','1','1','0','0','1','0'],['B','1','1','1','0','0','0','1','0']])+'<p>For every chosen pair of pixels, write 1 if the first is darker than the second, otherwise 0. Use the same pair locations for both patches. The Hamming distance is the number of unequal bits (2 in this example).</p>');
-    set('siftDemo',null,'<h3>From a patch to 128 numbers</h3><p>Divide a 16 × 16 window into 4 × 4 cells. Each cell has a histogram of eight gradient directions, weighted by gradient magnitude. Concatenate 16 histograms to form a 128-value descriptor. A full SIFT implementation selects scale and dominant orientation automatically, interpolates votes and normalizes the descriptor. This example focuses on the histogram idea.</p>');
-    set('featureMatchDemo',null,'<h3>Why a ratio test?</h3><p>Imagine the nearest descriptor distance is 0.20 and the next is 0.22. Both are almost equally plausible, so the match is ambiguous. If the next distance is 0.80, the first is much more distinctive. Accept the match only if nearest distance / second-nearest distance is smaller than the chosen ratio. The browser uses normalized intensity patches rather than full SIFT descriptors.</p>');
-    set('stitchDemo',null,'<h3>From two photos to one</h3><p>Detect distinctive corners → describe their neighborhoods → match the descriptors → estimate the translation from consistent matches → align the two crops → blend the overlap. The default uses two overlapping crops of the same photograph to isolate the idea. A real panorama often needs a full homography and a larger canvas; experiment with that in the projective section.</p>');
-    set('projective','A homography maps one image plane to another. Four matching points in general position provide eight equations for the eight independent matrix parameters. Divide the first two homogeneous coordinates by the third to obtain ordinary pixel coordinates.','<h3>Why the last row matters</h3><p>Unlike an affine transform, a projective transform can cause parallel lines to converge. Inverse warping visits each destination pixel and finds its original location. The browser computes the homography from four source and destination corners; the Python code shows how to solve the linear system.</p>');
-
-    lookup("pixels").description="A computer does not see a cute cat. It sees a big table of numbers! Each number tells it how bright a pixel is. Resolution is the number of pixels, while bit depth is the number of shades available. Lower either one and see how much of the cat you can still recognize.";
-    lookup("histogram").description="Brightness is like turning up the lights; contrast makes dark and bright parts more different. The histogram counts pixels of each brightness. Dark pixels sit on the left and bright ones on the right. The histogram does not know where the cat's nose is, just how bright its pixels are.";
-    lookup("profile").description="Pick one row of the image and pretend you are walking across it, reading the brightness of every pixel. The graph is that little journey. A sudden jump usually means you crossed an edge.";
-    lookup("multiImage").description="Imagine taking several pictures of a cat that actually sits still (good luck). Random noise is different in each picture, but the cat stays the same. Averaging corresponding pixels makes much of that random noise cancel out.";
-    lookup("boxFilter").description="Every pixel gets replaced by the average of its neighbors. Everyone in the window gets an equal vote. The larger the window, the smoother the image, but the poor cat may lose its whiskers too.";
-    lookup("gaussianFilter").description="This is averaging with a preference for nearby pixels. The center of the kernel gets a bigger vote than pixels farther away. Sigma decides how spread out those weights are. A bigger sigma usually makes the photo blurrier.";
-    lookup("kernelLab").description="Both methods slide a little matrix across the picture, multiply matching entries and add them. The only catch is that convolution flips the matrix first, while cross-correlation does not. With a symmetric kernel you will not notice a difference.";
-    lookup("medianFilter").description="Instead of averaging the neighbors, line up their values from smallest to largest and pick the middle one. One ridiculously bright or dark pixel cannot easily ruin the result. That is why this is particularly good for salt-and-pepper noise.";
-    lookup("sharpen").description="Want those whiskers back? Take away a blurred version from the original to find the fine details, then add those details to the original. Too much sharpening can also make noise stand out and create ugly halos.";
-    lookup("derivatives").description="Sobel looks for sudden changes in brightness. One matrix looks left to right and the other looks top to bottom. Combine the two and you get a map of edges, even if they are diagonal.";
-    lookup("canny").description="Sobel finds changes, but its edges can be thick and noisy. Canny takes things a bit further: smooth the image, find the gradients, thin the edges, then decide which weak edges deserve to stay. The pictures below show the steps instead of just the final answer.";
-    lookup("logEdges").description="First blur the image, then take the second derivative using the Laplacian. Where the response changes from positive to negative (or the other way around), there may be an edge. The plots below show why this happens.";
-    lookup("aliasing").description="A smaller picture cannot represent every tiny detail in the original. If we skip pixels without smoothing first, a checkerboard can suddenly turn into a completely different pattern. That is aliasing, not a magical new checkerboard.";
-    lookup("gaussPyrLab").description="Blur, shrink, repeat. That is pretty much the Gaussian pyramid. Each step keeps the general shape but throws away some fine detail. The pictures really do get smaller at each level.";
-    lookup("lapPyrLab").description="The Gaussian pyramid keeps losing details. The Laplacian pyramid saves those details before they disappear. Think of it as keeping all the pieces you removed, so you can put the original picture back together later.";
-    lookup("pyramidBlend").description="Cutting two pictures in half and sticking them together usually leaves an obvious seam. Blend the large, smooth features gradually and the tiny details over a narrower region. The result can look much more natural, even when the two subjects are very different.";
-    lookup("hybrid").description="Two images in one! Keep the smooth, low-frequency part of one picture and the fine, high-frequency part of another. Look closely and one set of details stands out; shrink the picture and the broad shapes become more obvious.";
-    lookup("gabor").description="A Gabor filter is picky. It looks for stripes or textures with a particular direction and spacing. Change its angle or wavelength and a different part of the picture lights up. The Gaussian envelope keeps the search local.";
-    lookup("templateMatch").description="Think of a tiny cutout of a photo that you want to find again. Slide it across the larger image and give every position a score. SAD and SSD look for the smallest difference; NCC looks for the most similar pattern, even if the lighting changes.";
-    lookup("harris").description="Put a little window over an image and nudge it around. A flat patch barely changes. An edge changes mostly in one direction. A corner changes in two directions, which makes it much easier to locate again. Harris uses gradient products to measure this idea.";
-    lookup("dog").description="Blur the picture twice, once a little and once more. Subtract the results. Some round structures suddenly stand out because they match the scale of the two blurs. Change the blur and different sized blobs respond.";
-    lookup("fastCorners").description="Look at a ring of 16 pixels around a center pixel. If a long enough run of neighbors is all brighter or all darker than the center, we call it a corner candidate. No eigenvalues needed for this one.";
-    lookup("brief").description="Describe a patch with a bunch of yes-or-no questions: is this pixel darker than that one? Write the answers as zeros and ones. Compare two descriptions by counting the bits that disagree.";
-    lookup("siftDemo").description="Instead of memorizing every pixel in a patch, count which directions its gradients point. Break the patch into little cells so you also know roughly where those directions occur. This is the basic descriptor idea behind SIFT, not the entire SIFT algorithm.";
-    lookup("featureMatchDemo").description="Find interesting points in both pictures and compare their descriptions. The closest match might be right, but if the runner-up is almost as good, something is suspicious. The ratio test helps reject those confusing matches.";
-    lookup("stitchDemo").description="Two overlapping photos can become one bigger photo. Find matching features, work out how far one crop shifted, align the pictures, and blend their overlap. This example handles translation; a full panorama may need a homography instead.";
-    lookup("affine").description="Move the picture, rotate it, stretch it or slant it. Affine transformations can do all of these, and parallel lines stay parallel. The computer works backwards from each output pixel to find where to sample the original.";
-    lookup("projective").description="A rectangular poster looks like a trapezoid when seen from an angle. A homography can describe that change in perspective. Four suitable point pairs give enough information to calculate the transformation matrix, and then we can warp the rest of the image.";
-    lookup("ransac").description="Not every edge point belongs to the line we are looking for. RANSAC picks two points at random, draws a candidate line and counts how many other points agree. Repeat this many times and keep the line with the most supporters. Basically, the bad points get outvoted.";
-
-    lookup('ransac').teach='<h3>How the voting works</h3><p>Start with points from the edge image. Pick two of them, calculate a line, and check the perpendicular distance of every other point from that line. Points closer than the tolerance are inliers. Repeat with different random pairs and keep the best line. A very large tolerance may count unrelated points as inliers, while too few trials may miss a good line.</p>';
-    lookup('gaussianFilter').tryIt='Change sigma and the noise amount. Gaussian blur is good for small random fluctuations, but it is not always the best choice for isolated black and white dots.';
-    lookup('harris').tryIt='Lower the threshold to find more corners. Too low, and suddenly everything wants to be a corner.';
-    lookup('ransac').tryIt='Start with a few random trials, then increase them. Adjust the tolerance to see which points join the winning line.';
+    // --- Experiment definitions: one entry per topic ---
+    // These objects define the visible content, slider ranges, defaults and algorithm.
+    const labs = [
+        // Original experiments: pixels through template matching.
+        {
+            group: "Images and pixels",
+            title: "Pixels, resolution and bit depth",
+            pages: "14–26",
+            description: "A computer does not see a cute cat. It sees a big table of numbers! Each number tells it how bright a pixel is. Resolution is the number of pixels, while bit depth is the number of shades available. Lower either one and see how much of the cat you can still recognize.",
+            formula: "levels = 2^bits; quantized = round(I × (levels−1)/255) × 255/(levels−1)",
+            tryIt: "Reduce resolution to 5%, then return to 100% and reduce bit depth to one bit.",
+            teach: "<h3>Pixels are numbers</h3><p>A grayscale pixel is one number. A color pixel contains three values: red, green and blue. Resolution tells us how many pixels are available; bit depth tells us how many shades each pixel can represent. With only one bit there are two shades. With eight bits there are 256.</p>",
+            controls: [
+                {"key": "res", "label": "Resolution (%)", "min": 1, "max": 100, "step": 1, "value": 35},
+                {"key": "bits", "label": "Bits per pixel", "min": 1, "max": 8, "step": 1, "value": 4},
+            ],
+            fn: pixels,
+            second: false
+        },
+        {
+            group: "Images and pixels",
+            title: "Brightness, contrast and histogram",
+            pages: "96–107",
+            description: "Brightness is like turning up the lights; contrast makes dark and bright parts more different. The histogram counts pixels of each brightness. Dark pixels sit on the left and bright ones on the right. The histogram does not know where the cat's nose is, just how bright its pixels are.",
+            formula: "J = clip(c(I−128)+128+b); H[k] = count(I=k)",
+            tryIt: "Increase brightness until the histogram piles up at the right edge. Then lower contrast.",
+            controls: [
+                {"key": "bright", "label": "Brightness offset", "min": -120, "max": 120, "step": 1, "value": 0},
+                {"key": "contrast", "label": "Contrast multiplier", "min": 0.2, "max": 3, "step": 0.05, "value": 1},
+            ],
+            fn: histogram,
+            second: false
+        },
+        {
+            group: "Images and pixels",
+            title: "Intensity profile",
+            pages: "94–96",
+            description: "Pick one row of the image and pretend you are walking across it, reading the brightness of every pixel. The graph is that little journey. A sudden jump usually means you crossed an edge.",
+            formula: "profile[x] = I[row,x]",
+            tryIt: "Move the row through an eye, ear or other edge and watch the plot change.",
+            controls: [
+                {"key": "row", "label": "Row position (%)", "min": 0, "max": 100, "step": 1, "value": 50},
+            ],
+            fn: profile,
+            second: false
+        },
+        {
+            group: "Images and pixels",
+            title: "Image averaging",
+            pages: "108–120",
+            description: "Imagine taking several pictures of a cat that actually sits still (good luck). Random noise is different in each picture, but the cat stays the same. Averaging corresponding pixels makes much of that random noise cancel out.",
+            formula: "Average = (I₁ + … + Iₙ)/n",
+            tryIt: "Increase the number of exposures and observe the reduction in noise.",
+            controls: [
+                {"key": "noise", "label": "Noise standard deviation", "min": 0, "max": 60, "step": 1, "value": 25},
+                {"key": "n", "label": "Number of exposures", "min": 1, "max": 16, "step": 1, "value": 6},
+            ],
+            fn: multiImage,
+            second: false
+        },
+        {
+            group: "Filters and noise",
+            title: "Box / averaging filter",
+            pages: "109–130",
+            description: "Every pixel gets replaced by the average of its neighbors. Everyone in the window gets an equal vote. The larger the window, the smoother the image, but the poor cat may lose its whiskers too.",
+            formula: "J[x,y] = Σ neighborhood / (2r+1)²",
+            tryIt: "Add noise, increase radius and compare how noise and edges change.",
+            teach: "<h3>How the kernel works</h3><p>Place the matrix over a neighborhood, multiply each pixel by its corresponding weight, sum the products and write the result at the center. Every weight is equal. For a 3 × 3 window, each weight is 1/9. Increasing the window removes more noise but smears edges.</p>",
+            controls: [
+                {"key": "r", "label": "Kernel radius", "min": 0, "max": 8, "step": 1, "value": 2},
+                {"key": "noise", "label": "Noise amount", "min": 0, "max": 40, "step": 1, "value": 14},
+                {"key": "type", "label": "Noise model", "options": ["Impulse", "Gaussian"], "value": "Impulse"},
+            ],
+            fn: boxFilter,
+            second: false
+        },
+        {
+            group: "Filters and noise",
+            title: "Gaussian filter",
+            pages: "145–159",
+            description: "This is averaging with a preference for nearby pixels. The center of the kernel gets a bigger vote than pixels farther away. Sigma decides how spread out those weights are. A bigger sigma usually makes the photo blurrier.",
+            formula: "G(i) ∝ exp(−i²/(2σ²)); normalize so ΣG=1",
+            tryIt: "Change sigma and the noise amount. Gaussian blur is good for small random fluctuations, but it is not always the best choice for isolated black and white dots.",
+            teach: "<h3>What is a noise model?</h3><p>A noise model describes the random error added to an ideal photograph. Gaussian noise makes many pixels slightly brighter or darker, with most errors small and only a few large. Salt-and-pepper (impulse) noise replaces randomly selected pixels with black or white. The noise strength sets the standard deviation in Gaussian mode, or the percentage of corrupted pixels in impulse mode. The same corrupted input is used while changing sigma, so comparisons are fair.</p><h3>Why Gaussian weights?</h3><p>Neighbors near the center are more relevant than distant ones. Sigma controls how quickly the weights fall off. Normalize the kernel so the weights add to one. The changing matrix below shows these weights; larger sigma spreads weight across more pixels.</p>",
+            controls: [
+                {"key": "sigma", "label": "Sigma (pixels)", "min": 0.5, "max": 5, "step": 0.1, "value": 1.5},
+                {"key": "noise", "label": "Noise amount", "min": 0, "max": 40, "step": 1, "value": 14},
+                {"key": "type", "label": "Noise model", "options": ["Impulse", "Gaussian"], "value": "Impulse"},
+            ],
+            fn: gaussianFilter,
+            second: false
+        },
+        {
+            group: "Filters and noise",
+            title: "Convolution versus cross-correlation",
+            pages: "131–146",
+            description: "Both methods slide a little matrix across the picture, multiply matching entries and add them. The only catch is that convolution flips the matrix first, while cross-correlation does not. With a symmetric kernel you will not notice a difference.",
+            formula: "Correlation: Σ K[i,j] I[x+i,y+j]; convolution uses K[−i,−j]",
+            tryIt: "Select the shift kernel and switch operations. Then use the symmetric Laplacian to see why flipping makes no difference.",
+            teach: "<h3>Flip both axes</h3><table><tr><td>Original kernel</td><td>Flipped kernel</td></tr><tr><td>1 2 3<br>4 5 6<br>7 8 9</td><td>9 8 7<br>6 5 4<br>3 2 1</td></tr></table><p>Correlation uses the original matrix. Convolution rotates it by 180°. Then both multiply and sum over the same neighborhood. The center remains in place. Symmetric kernels look identical after flipping, so their outputs agree.</p>",
+            controls: [
+                {"key": "k", "label": "Kernel", "options": ["Horizontal derivative", "Shift right", "Emboss", "Laplacian"], "value": "Horizontal derivative"},
+                {"key": "op", "label": "Operation", "options": ["Cross-correlation", "Convolution"], "value": "Cross-correlation"},
+                {"key": "gain", "label": "Display gain", "min": 0.1, "max": 2, "step": 0.1, "value": 0.5},
+            ],
+            fn: kernelLab,
+            second: false
+        },
+        {
+            group: "Filters and noise",
+            title: "Median filter",
+            pages: "162–170",
+            description: "Instead of averaging the neighbors, line up their values from smallest to largest and pick the middle one. One ridiculously bright or dark pixel cannot easily ruin the result. That is why this is particularly good for salt-and-pepper noise.",
+            formula: "J[x,y] = median(neighborhood)",
+            tryIt: "Set impulse noise to 20% and compare the result with Gaussian smoothing at similar neighborhood size.",
+            teach: "<h3>Replace the center with the middle value</h3><table><tr><td>20</td><td>22</td><td>21</td></tr><tr><td>19</td><td><b>255</b></td><td>23</td></tr><tr><td>20</td><td>24</td><td>22</td></tr></table><p>Sort the nine values: 19, 20, 20, 21, <b>22</b>, 22, 23, 24, 255. The fifth value is 22. The white noise pixel disappears. Unlike a weighted filter, a median window has no fixed kernel coefficients.</p>",
+            controls: [
+                {"key": "r", "label": "Window radius", "min": 0, "max": 3, "step": 1, "value": 1},
+                {"key": "noise", "label": "Noise amount", "min": 0, "max": 40, "step": 1, "value": 14},
+                {"key": "type", "label": "Noise model", "options": ["Impulse", "Gaussian"], "value": "Impulse"},
+            ],
+            fn: medianFilter,
+            second: false
+        },
+        {
+            group: "Filters and noise",
+            title: "Image sharpening",
+            pages: "140, 217–220, 268",
+            description: "Want those whiskers back? Take away a blurred version from the original to find the fine details, then add those details to the original. Too much sharpening can also make noise stand out and create ugly halos.",
+            formula: "J = I + amount × (I − Gaussian(I))",
+            tryIt: "Increase amount and sigma to see where sharpening stops looking natural.",
+            teach: "<h3>Matrix intuition</h3><p>A common Laplacian kernel subtracts four times the center from its four immediate neighbors. Subtracting that response from the original gives a sharpening matrix with center 5 and four neighbors −1. A flat area stays unchanged because the coefficients sum to one. The live experiment uses unsharp masking instead: subtract the Gaussian blur from the identity kernel, then add a scaled detail kernel to the identity. Its live effective matrix is below.</p><table><tr><td>Identity</td><td>Laplacian</td><td>Sharpening</td></tr><tr><td>0 0 0<br>0 1 0<br>0 0 0</td><td>0 1 0<br>1 −4 1<br>0 1 0</td><td>0 −1 0<br>−1 5 −1<br>0 −1 0</td></tr></table>",
+            controls: [
+                {"key": "sigma", "label": "Blur sigma", "min": 0.5, "max": 5, "step": 0.1, "value": 1.5},
+                {"key": "amount", "label": "Detail gain", "min": 0, "max": 4, "step": 0.1, "value": 1},
+            ],
+            fn: sharpen,
+            second: false
+        },
+        {
+            group: "Edges",
+            title: "Sobel gradients",
+            pages: "184–196",
+            description: "Sobel looks for sudden changes in brightness. One matrix looks left to right and the other looks top to bottom. Combine the two and you get a map of edges, even if they are diagonal.",
+            formula: "|∇I| = √(Gx²+Gy²); display magnitude is divided by 4",
+            tryIt: "Change derivative direction, then switch to magnitude. Raise the edge threshold to keep stronger edges only.",
+            teach: "<h3>What the two matrices measure</h3><p>Gx subtracts the left column from the right column, emphasizing vertical edges. Gy subtracts the top row from the bottom row, emphasizing horizontal edges. The center row or column has weight zero. The magnitude combines both responses to detect edges in every direction. Gradient direction is perpendicular to the edge itself. The signed maps use gray for zero; the magnitude is scaled for display.</p>",
+            controls: [
+                {"key": "mode", "label": "Gradient", "options": ["Magnitude", "Horizontal derivative", "Vertical derivative"], "value": "Magnitude"},
+                {"key": "sigma", "label": "Pre-smoothing sigma", "min": 0, "max": 4, "step": 0.1, "value": 0.8},
+                {"key": "t", "label": "Edge threshold", "min": 1, "max": 180, "step": 1, "value": 35},
+            ],
+            fn: derivatives,
+            second: false
+        },
+        {
+            group: "Edges",
+            title: "Canny edge detector",
+            pages: "197–212",
+            description: "Sobel finds changes, but its edges can be thick and noisy. Canny takes things a bit further: smooth the image, find the gradients, thin the edges, then decide which weak edges deserve to stay. The pictures below show the steps instead of just the final answer.",
+            formula: "Gaussian → Sobel → non-maximum suppression → two thresholds → hysteresis",
+            tryIt: "Try a large sigma, then raise the high threshold. Observe thin edges in the last panel.",
+            teach: "<h3>Follow the five intermediate outputs</h3><div class=\"step\"><b>1. Gaussian smoothing:</b> Noise creates false gradients, so blur first.</div><div class=\"step\"><b>2. Sobel:</b> Find the magnitude and angle of the intensity change. The angle points across the edge, not along it.</div><div class=\"step\"><b>3. Non-maximum suppression:</b> Compare each gradient magnitude with the two neighbors along its gradient direction. Keep it only if it is a local maximum. A thick ridge becomes a thin edge.</div><div class=\"step\"><b>4. Double threshold:</b> Above the high threshold is a strong edge (white). Between low and high is a weak candidate (gray). Below low is rejected (black).</div><div class=\"step\"><b>5. Hysteresis:</b> Starting at strong edges, visit adjacent weak pixels. Keep those connected through a chain to a strong edge; discard isolated weak pixels. This preserves meaningful contours and removes many noise responses.</div>",
+            controls: [
+                {"key": "sigma", "label": "Gaussian sigma", "min": 0.5, "max": 4, "step": 0.1, "value": 1.2},
+                {"key": "low", "label": "Low threshold", "min": 1, "max": 100, "step": 1, "value": 12},
+                {"key": "high", "label": "High threshold", "min": 2, "max": 180, "step": 1, "value": 32},
+            ],
+            fn: canny,
+            second: false
+        },
+        {
+            group: "Edges",
+            title: "Laplacian of Gaussian (LoG)",
+            pages: "216–226",
+            description: "First blur the image, then take the second derivative using the Laplacian. Where the response changes from positive to negative (or the other way around), there may be an edge. The plots below show why this happens.",
+            formula: "∇²I ≈ left + right + top + bottom − 4 center",
+            tryIt: "Increase sigma to reveal larger structures. Increase crossing strength to reject weak edges.",
+            teach: "<h3>Why a zero crossing indicates an edge</h3><svg viewBox=\"0 0 500 292\" role=\"img\" aria-label=\"Step edge, Gaussian smoothed edge, first and second derivatives\"><g fill=\"#526765\" font-size=\"12\"><text x=\"8\" y=\"18\">Original step</text><text x=\"8\" y=\"90\">Smoothed step</text><text x=\"8\" y=\"162\">First derivative</text><text x=\"8\" y=\"234\">Second derivative</text></g><g fill=\"none\" stroke=\"#c8d6d0\"><path d=\"M120 60H490 M120 132H490 M120 204H490 M120 255H490\"/><path stroke-dasharray=\"4 4\" d=\"M305 5V285\"/></g><g stroke=\"#17665c\" fill=\"none\" stroke-width=\"2.5\"><path d=\"M120 60H305V22H490\"/><path d=\"M120 132H245 Q270 132 285 113 Q305 88 325 99 Q345 94 365 94H490\"/><path d=\"M120 204H240 Q270 204 286 176 Q305 146 324 176 Q340 204 370 204H490\"/><path d=\"M120 255H230 Q260 255 275 231 Q290 218 305 255 Q320 291 335 278 Q350 255 380 255H490\"/></g><circle cx=\"305\" cy=\"255\" r=\"4\" fill=\"#ca8240\"/><text x=\"315\" y=\"247\" fill=\"#526765\" font-size=\"11\">zero crossing</text></svg><p>The first derivative peaks at the transition. The second derivative changes sign near the peak. In 2D, the Laplacian sums the second derivatives in x and y. Gaussian smoothing suppresses noisy sign changes; the crossing threshold rejects small changes. These curves are schematic.</p>",
+            controls: [
+                {"key": "sigma", "label": "Gaussian sigma", "min": 0.5, "max": 4, "step": 0.1, "value": 1},
+                {"key": "t", "label": "Crossing strength", "min": 1, "max": 80, "step": 1, "value": 8},
+            ],
+            fn: logEdges,
+            second: false
+        },
+        {
+            group: "Image pyramids and textures",
+            title: "Aliasing and downsampling",
+            pages: "240–248",
+            description: "A smaller picture cannot represent every tiny detail in the original. If we skip pixels without smoothing first, a checkerboard can suddenly turn into a completely different pattern. That is aliasing, not a magical new checkerboard.",
+            formula: "Low-pass filter → subsample",
+            tryIt: "Use a cat with fine fur or the optional synthetic scene with its striped pattern. Increase the sampling factor and compare both results.",
+            controls: [
+                {"key": "factor", "label": "Downsampling factor", "min": 2, "max": 20, "step": 1, "value": 5},
+                {"key": "sigma", "label": "Pre-filter sigma", "min": 0.5, "max": 8, "step": 0.5, "value": 2.5},
+            ],
+            fn: aliasing,
+            second: false
+        },
+        {
+            group: "Image pyramids and textures",
+            title: "Gaussian pyramid",
+            pages: "249–255",
+            description: "Blur, shrink, repeat. That is pretty much the Gaussian pyramid. Each step keeps the general shape but throws away some fine detail. The pictures really do get smaller at each level.",
+            formula: "G[l+1] = downsample(Gaussian(G[l]))",
+            tryIt: "Increase the number of levels and compare what each scale preserves.",
+            teach: "<h3>Reduce, then repeat</h3><p>Blur with the 5 × 5 kernel below, keep every second row and column, and repeat. The width and height approximately halve, so each level has about one-quarter as many pixels. The displayed images preserve their relative sizes (with a minimum display size for tiny levels).</p>",
+            controls: [
+                {"key": "level", "label": "Pyramid levels", "min": 1, "max": 5, "step": 1, "value": 3},
+            ],
+            fn: gaussPyrLab,
+            second: false
+        },
+        {
+            group: "Image pyramids and textures",
+            title: "Laplacian pyramid and reconstruction",
+            pages: "256–264",
+            description: "The Gaussian pyramid keeps losing details. The Laplacian pyramid saves those details before they disappear. Think of it as keeping all the pieces you removed, so you can put the original picture back together later.",
+            formula: "L[l] = G[l] − expand(G[l+1]); G[l] = L[l] + expand(G[l+1])",
+            tryIt: "Set band gain to zero to remove one scale; set it back to one for reconstruction.",
+            teach: "<h3>Save what the Gaussian pyramid loses</h3><div class=\"step\">1. Build Gaussian levels G0, G1, G2…</div><div class=\"step\">2. Enlarge G1 to G0 size using interpolation. Subtract it from G0. The difference L0 stores the fine details that reduction discarded.</div><div class=\"step\">3. Repeat between adjacent levels. Keep the smallest Gaussian image separately; it contains coarse structure.</div><div class=\"step\">4. To reconstruct, expand the smallest image and add its saved detail. Expand again and add the next detail. Continue until the original size is reached.</div><p>Residuals can be negative. They are displayed with gray as zero, but the signed numbers are retained for reconstruction. At gain 1 the original is recovered.</p>",
+            controls: [
+                {"key": "level", "label": "Pyramid levels", "min": 1, "max": 5, "step": 1, "value": 4},
+                {"key": "band", "label": "Selected detail band", "min": 1, "max": 5, "step": 1, "value": 1},
+                {"key": "gain", "label": "Selected band gain", "min": 0, "max": 3, "step": 0.1, "value": 1},
+            ],
+            fn: lapPyrLab,
+            second: false
+        },
+        {
+            group: "Image pyramids and textures",
+            title: "Multiresolution image blending",
+            pages: "265–267",
+            description: "Cutting two pictures in half and sticking them together usually leaves an obvious seam. Blend the large, smooth features gradually and the tiny details over a narrower region. The result can look much more natural, even when the two subjects are very different.",
+            formula: "Lmix = mask × LA + (1−mask) × LB",
+            tryIt: "Use the second cat or upload another image. Increase pyramid levels to soften the seam.",
+            teach: "<h3>Why blend at different scales?</h3><p>A hard join creates a visible seam. Feathering averages over a narrow transition, which can create ghosting. A pyramid blend makes Gaussian pyramids of the mask and Laplacian pyramids of both images. At each level the mask selects and combines corresponding detail bands. Low frequencies blend over a broad region; high frequencies blend over a narrower region. Reconstruct from the blended bands.</p>",
+            controls: [
+                {"key": "level", "label": "Pyramid levels", "min": 1, "max": 5, "step": 1, "value": 4},
+                {"key": "seam", "label": "Seam position (%)", "min": 0, "max": 100, "step": 1, "value": 50},
+                {"key": "feather", "label": "Feather width (pixels)", "min": 1, "max": 100, "step": 1, "value": 30},
+            ],
+            fn: pyramidBlend,
+            second: true
+        },
+        {
+            group: "Image pyramids and textures",
+            title: "Hybrid images",
+            pages: "268",
+            description: "Two images in one! Keep the smooth, low-frequency part of one picture and the fine, high-frequency part of another. Look closely and one set of details stands out; shrink the picture and the broad shapes become more obvious.",
+            formula: "Hybrid = lowpass(A) + gain × (B − lowpass(B))",
+            tryIt: "Upload a second image, adjust sigma and detail gain, then move farther from the screen.",
+            controls: [
+                {"key": "sigma", "label": "Frequency separation sigma", "min": 0.5, "max": 8, "step": 0.5, "value": 3},
+                {"key": "gain", "label": "Detail gain", "min": 0, "max": 3, "step": 0.1, "value": 1},
+            ],
+            fn: hybrid,
+            second: true
+        },
+        {
+            group: "Image pyramids and textures",
+            title: "Gabor filter",
+            pages: "269–272",
+            description: "A Gabor filter is picky. It looks for stripes or textures with a particular direction and spacing. Change its angle or wavelength and a different part of the picture lights up. The Gaussian envelope keeps the search local.",
+            formula: "G(x,y) = exp(−(x²+y²)/(2σ²)) cos(2πxθ/λ)",
+            tryIt: "Rotate the orientation and change wavelength while looking at stripes and edges.",
+            controls: [
+                {"key": "angle", "label": "Orientation (degrees)", "min": 0, "max": 180, "step": 5, "value": 0},
+                {"key": "wave", "label": "Wavelength (pixels)", "min": 2, "max": 18, "step": 0.5, "value": 6},
+                {"key": "sigma", "label": "Envelope sigma", "min": 1, "max": 4, "step": 0.5, "value": 2},
+            ],
+            fn: gabor,
+            second: false
+        },
+        {
+            group: "Finding and matching features",
+            title: "Template matching: SAD, SSD and NCC",
+            pages: "273–312",
+            description: "Think of a tiny cutout of a photo that you want to find again. Slide it across the larger image and give every position a score. SAD and SSD look for the smallest difference; NCC looks for the most similar pattern, even if the lighting changes.",
+            formula: "SAD = Σ|F−T|; SSD = Σ(F−T)²; NCC cost = 1−correlation",
+            tryIt: "Move the selected patch into a distinctive area. Compare metrics or upload a different search image. Matching uses a reduced grayscale image for speed.",
+            teach: "<h3>Three ways to compare pixels</h3><table><tr><td>Template</td><td>Exact</td><td>Brighter</td></tr><tr><td>20 30<br>40 50</td><td>20 30<br>40 50</td><td>40 50<br>60 70</td></tr><tr><td>SAD</td><td>0</td><td>80</td></tr><tr><td>SSD</td><td>0</td><td>1600</td></tr><tr><td>NCC</td><td>1</td><td>1</td></tr></table><p>SAD subtracts each pair, takes absolute values, then adds. SSD squares each difference before adding, penalizing large errors more. Both prefer the minimum and react to brightness changes. NCC subtracts each patch mean and divides the dot product by the product of the centered magnitudes. This ignores uniform brightness offsets and positive contrast changes. An NCC of +1 is an identical relative pattern; −1 is an inverted pattern. A constant patch has undefined NCC. The heatmap shows cost (1−NCC for NCC, average pixel error for SAD/SSD); darker is better. The chosen crop is the template, not an independently recognized object.</p>",
+            controls: [
+                {"key": "x", "label": "Template horizontal position (%)", "min": 0, "max": 100, "step": 1, "value": 40},
+                {"key": "y", "label": "Template vertical position (%)", "min": 0, "max": 100, "step": 1, "value": 35},
+                {"key": "size", "label": "Template width (pixels)", "min": 5, "max": 22, "step": 1, "value": 13},
+                {"key": "metric", "label": "Match criterion", "options": ["SAD", "SSD", "NCC"], "value": "SSD"},
+                {"key": "bright", "label": "Search brightness", "min": -80, "max": 80, "step": 5, "value": 0},
+                {"key": "contrast", "label": "Search contrast", "min": 0.3, "max": 2, "step": 0.1, "value": 1},
+            ],
+            fn: templateMatch,
+            second: true
+        },
+        // Python-aligned experiments: Harris through RANSAC.
+        {
+            group: "Finding and matching features",
+            title: "Harris corner detector",
+            pages: "327–350",
+            description: "Put a little window over an image and nudge it around. A flat patch barely changes. An edge changes mostly in one direction. A corner changes in two directions, which makes it much easier to locate again. Harris uses gradient products to measure this idea.",
+            formula: "M = [ΣIx², ΣIxIy; ΣIxIy, ΣIy²]; lecture score = det(M)/trace(M)",
+            tryIt: "Lower the threshold to find more corners. Too low, and suddenly everything wants to be a corner.",
+            teach: "<h3>From gradients to corners</h3><p>Shift a small window: flat areas change little in every direction; edges change primarily across the edge; corners change strongly in both directions. Calculate Gx and Gy, square them and multiply them together, then smooth each product with a Gaussian. These three numbers form a 2 × 2 matrix at each pixel.</p><table><tr><td>Σ Gx²</td><td>Σ Gx Gy</td></tr><tr><td>Σ Gx Gy</td><td>Σ Gy²</td></tr></table><p>Two small eigenvalues indicate flatness, one large and one small indicate an edge, and two large eigenvalues indicate a corner. Threshold the response and keep local maxima so one corner does not produce many detections.</p>",
+            controls: [
+                {"key": "method", "label": "Corner score", "options": ["Lecture det/trace", "Minimum eigenvalue", "Classical Harris"], "value": "Classical Harris"},
+                {"key": "sigma", "label": "Integration sigma", "min": 0.5, "max": 4, "step": 0.1, "value": 1},
+                {"key": "k", "label": "Classical Harris k only", "min": 0.02, "max": 0.1, "step": 0.005, "value": 0.04},
+                {"key": "t", "label": "Response threshold (%)", "min": 0.1, "max": 30, "step": 0.1, "value": 1},
+            ],
+            fn: harris,
+            second: false
+        },
+        {
+            group: "Finding and matching features",
+            title: "Difference of Gaussians / blob response",
+            pages: "351–377",
+            description: "Blur the picture twice, once a little and once more. Subtract the results. Some round structures suddenly stand out because they match the scale of the two blurs. Change the blur and different sized blobs respond.",
+            formula: "DoG = Gσ * I − Gkσ * I",
+            tryIt: "Change sigma and observe which sizes of features produce stronger responses.",
+            controls: [
+                {"key": "sigma", "label": "Sigma", "min": 0.6, "max": 6, "step": 0.2, "value": 2},
+                {"key": "ratio", "label": "Scale ratio", "min": 1.2, "max": 2.5, "step": 0.1, "value": 1.6},
+                {"key": "t", "label": "Peak threshold (%)", "min": 1, "max": 60, "step": 1, "value": 25},
+            ],
+            fn: dog,
+            second: false
+        },
+        {
+            group: "Finding and matching features",
+            title: "FAST corner detection",
+            pages: "393–397",
+            description: "Look at a ring of 16 pixels around a center pixel. If a long enough run of neighbors is all brighter or all darker than the center, we call it a corner candidate. No eigenvalues needed for this one.",
+            formula: "A consecutive arc of n ring pixels exceeds center ± threshold.",
+            tryIt: "Raise the brightness threshold or arc length to make the detector more selective.",
+            teach: "<h3>The 16-pixel ring</h3><table><tr><td></td><td></td><td>1</td><td>2</td><td>3</td><td></td><td></td></tr><tr><td></td><td>16</td><td></td><td></td><td></td><td>4</td><td></td></tr><tr><td>15</td><td></td><td></td><td></td><td></td><td></td><td>5</td></tr><tr><td>14</td><td></td><td></td><td>P</td><td></td><td></td><td>6</td></tr><tr><td>13</td><td></td><td></td><td></td><td></td><td></td><td>7</td></tr><tr><td></td><td>12</td><td></td><td></td><td></td><td>8</td><td></td></tr><tr><td></td><td></td><td>11</td><td>10</td><td>9</td><td></td><td></td></tr></table><p>Compare each ring pixel to P. If a contiguous arc has at least the chosen number of pixels all brighter than P + threshold, or all darker than P − threshold, mark a candidate. The circle wraps around. This direct test is not a trained decision tree.</p>",
+            controls: [
+                {"key": "t", "label": "Intensity threshold", "min": 5, "max": 100, "step": 1, "value": 25},
+                {"key": "arc", "label": "Consecutive pixels", "min": 9, "max": 16, "step": 1, "value": 12},
+            ],
+            fn: fastCorners,
+            second: false
+        },
+        {
+            group: "Finding and matching features",
+            title: "BRIEF descriptor and Hamming distance",
+            pages: "398–402, 423–428",
+            description: "Compare 64 fixed random pairs of pixels in two smoothed images, as in the supplied Python code. Count the bits that differ. This is a whole-image BRIEF-style illustration rather than a local keypoint descriptor.",
+            formula: "bit = 1 if I(a) < I(b); Hamming = number of unequal bits",
+            tryIt: "Upload a second photo, or change the synthetic shift. Compare the binary strips and Hamming distance.",
+            teach: "<h3>Binary comparisons</h3><p>For every pair, write 1 if the first pixel is darker, otherwise 0. Use the same 64 pairs in both images. Hamming distance counts differing bits. Full BRIEF typically samples a local neighborhood around each detected keypoint.</p>",
+            controls: [
+                {"key": "dx", "label": "Synthetic horizontal shift", "min": -30, "max": 30, "step": 1, "value": 12},
+                {"key": "dy", "label": "Synthetic vertical shift", "min": -30, "max": 30, "step": 1, "value": 5},
+            ],
+            fn: brief,
+            second: true
+        },
+        {
+            group: "Finding and matching features",
+            title: "SIFT-style gradient descriptor",
+            pages: "380–392",
+            description: "Instead of memorizing every pixel in a patch, count which directions its gradients point. Break the patch into little cells so you also know roughly where those directions occur. This is the basic descriptor idea behind SIFT, not the entire SIFT algorithm.",
+            formula: "16 cells × 8 orientation bins = 128 values",
+            tryIt: "Move the patch to an eye, whisker or smooth area. Observe how the histogram changes.",
+            teach: "<h3>From a patch to 128 numbers</h3><p>Divide a 16 × 16 window into 4 × 4 cells. Each cell has a histogram of eight gradient directions, weighted by gradient magnitude. Concatenate 16 histograms to form a 128-value descriptor. A full SIFT implementation selects scale and dominant orientation automatically, interpolates votes and normalizes the descriptor. This example focuses on the histogram idea.</p>",
+            controls: [
+                {"key": "x", "label": "Patch X (%)", "min": 0, "max": 100, "step": 1, "value": 50},
+                {"key": "y", "label": "Patch Y (%)", "min": 0, "max": 100, "step": 1, "value": 50},
+            ],
+            fn: siftDemo,
+            second: false
+        },
+        {
+            group: "Finding and matching features",
+            title: "Feature matching and ratio test",
+            pages: "412–436",
+            description: "Find interesting points in both pictures and compare their descriptions. The closest match might be right, but if the runner-up is almost as good, something is suspicious. The ratio test helps reject those confusing matches.",
+            formula: "Accept if d₁/d₂ < ratio",
+            tryIt: "Move the synthetic second image and adjust the ratio; upload a related image to test real matches.",
+            teach: "<h3>Why a ratio test?</h3><p>Compute a 128-value local gradient descriptor for each selected point. Use Euclidean distance to find the closest and second-closest descriptors. Keep a match if the first distance is smaller than ratio × second distance. The Python uses OpenCV SIFT; the self-contained browser uses a simplified fixed-scale gradient-histogram descriptor and corner candidates, not OpenCV’s full scale-space SIFT.</p>",
+            controls: [
+                {"key": "dx", "label": "Synthetic shift X", "min": -25, "max": 25, "step": 1, "value": 12},
+                {"key": "dy", "label": "Synthetic shift Y", "min": -25, "max": 25, "step": 1, "value": 5},
+                {"key": "ratio", "label": "Maximum distance ratio", "min": 0.3, "max": 0.99, "step": 0.01, "value": 0.7},
+            ],
+            fn: featureMatchDemo,
+            second: true
+        },
+        {
+            group: "Finding and matching features",
+            title: "Image compositing / stitching",
+            pages: "315–324, 471–515",
+            description: "Build a panorama from two overlapping images. Match gradient descriptors, estimate a homography with RANSAC, create a canvas from transformed corners and average overlapping pixels.",
+            formula: "Match → RANSAC → transformed bounds → inverse warp → average overlap",
+            tryIt: "Change the match ratio, RANSAC trials, or inlier tolerance. Upload two overlapping views of the same scene. Automatic brightness changes the default crop only.",
+            teach: "<h3>From two photos to one</h3><p>Find feature matches, sample four matches per RANSAC trial, test reprojection error, and recompute H from all best inliers. Transform the first image’s corners to determine the canvas. Inverse-map both images onto the canvas and average valid overlapping pixels. Automatic mode uses two overlapping crops; upload the second image for a real image pair.</p>",
+            controls: [
+                {"key": "bright", "label": "Automatic crop brightness", "min": -50, "max": 50, "step": 1, "value": 0},
+                {"key": "ratio", "label": "Match ratio", "min": 0.4, "max": 0.99, "step": 0.01, "value": 0.7},
+                {"key": "iter", "label": "RANSAC trials", "min": 20, "max": 2000, "step": 20, "value": 400},
+                {"key": "tol", "label": "Inlier tolerance (pixels)", "min": 0.5, "max": 10, "step": 0.5, "value": 3},
+            ],
+            fn: stitchDemo,
+            second: true
+        },
+        {
+            group: "Geometry and robust fitting",
+            title: "Affine transformation",
+            pages: "437–457",
+            description: "Rotate about the upper-left image origin and translate, then inverse-map every output pixel using nearest-neighbor sampling. This is the supplied Python affine matrix.",
+            formula: "x′ = Rθ x + t; x = Rθ⁻¹(x′−t)",
+            tryIt: "Change rotation and the two translations.",
+            controls: [
+                {"key": "angle", "label": "Rotation (degrees)", "min": -180, "max": 180, "step": 1, "value": 20},
+                {"key": "tx", "label": "Horizontal shift", "min": -100, "max": 100, "step": 1, "value": 30},
+                {"key": "ty", "label": "Vertical shift", "min": -100, "max": 100, "step": 1, "value": 20},
+            ],
+            fn: affine,
+            second: false
+        },
+        {
+            group: "Geometry and robust fitting",
+            title: "Projective transformation / homography",
+            pages: "458–460",
+            description: "Estimate a homography from matched features between two images, then inverse-warp the first into the second image’s coordinate system.",
+            formula: "A h = 0; p′ ∼ H p; inverse warp with H⁻¹",
+            tryIt: "Adjust the ratio and automatic perspective or upload a second overlapping photo.",
+            teach: "<h3>From matches to a homography</h3><p>Each matched point pair provides two equations. The browser uses normalized DLT and an equivalent null-space / smallest-eigenvector solve instead of NumPy SVD. All accepted ratio-test matches are used, as in the Python snippet. In automatic mode the perspective slider creates the second image; the matrix is then estimated from feature matches. Upload a second image to use real correspondences.</p>",
+            controls: [
+                {"key": "tilt", "label": "Automatic view perspective", "min": -0.8, "max": 0.8, "step": 0.02, "value": 0.2},
+                {"key": "ratio", "label": "Maximum distance ratio", "min": 0.4, "max": 0.99, "step": 0.01, "value": 0.7},
+            ],
+            fn: projective,
+            second: true
+        },
+        {
+            group: "Geometry and robust fitting",
+            title: "RANSAC homography fitting",
+            pages: "471–515",
+            description: "Use four random feature correspondences to estimate H. Test every match using reprojection error, keep the model with the most inliers, and refit the homography from those inliers.",
+            formula: "error = ||project(H, source) − destination||; refit H using largest consensus",
+            tryIt: "Reduce trials or tolerance, then compare candidate matches and final inliers. Increase simulated mismatches to deliberately test rejection.",
+            teach: "<h3>How RANSAC votes</h3><p>First sort brute-force descriptor matches by distance. Choose four random matches, compute H, project all source points, and measure the distance to their destination points. Keep the largest inlier set and refit H from it. This demonstrates the same homography RANSAC as the Python example, not line fitting. Automatic mode creates a second view of the image; uploads allow real pairs.</p> <p>The optional mismatch slider deliberately changes some destination correspondences so you can see outlier rejection even when the automatic image pair has very reliable matches. It is off by default.</p>",
+            controls: [
+                {"key": "iter", "label": "Random trials", "min": 20, "max": 2000, "step": 20, "value": 400},
+                {"key": "tol", "label": "Inlier tolerance (pixels)", "min": 0.5, "max": 10, "step": 0.5, "value": 3},
+                {"key": "maxMatches", "label": "Maximum candidate matches", "min": 20, "max": 200, "step": 10, "value": 200},
+                {"key": "tilt", "label": "Automatic view perspective", "min": -0.8, "max": 0.8, "step": 0.02, "value": 0.2},
+                {"key": "outliers", "label": "Simulated mismatches (%)", "min": 0, "max": 60, "step": 5, "value": 0},
+            ],
+            fn: ransac,
+            second: true
+        },
+    ];
 
     function mat(parent,label,k){let full=k.length;if(full>21){let start=Math.floor((full-21)/2);k=k.slice(start,start+21).map(r=>r.slice(start,start+21));label+=' — central 21 × 21 of '+full+' × '+full;}let b=el('div','matrix-block'),t=el('div','matrix-label',label),grid=el('div','matrix-grid');grid.style.gridTemplateColumns=`repeat(${k[0].length},minmax(26px,auto))`;let max=Math.max(...k.flat().map(Math.abs),1e-10);for(let r of k)for(let v of r){let z=el('span','',Math.abs(v)<.00005?'0':Number(v.toFixed(4)).toString());z.style.background=v<0?`rgba(210,124,100,${.12+.4*Math.abs(v)/max})`:`rgba(88,156,132,${.08+.42*Math.abs(v)/max})`;grid.append(z);}b.append(t,grid);parent.append(b);}
     function outer(k){return k.map(a=>k.map(b=>a*b));}function matrixG(s){return outer(gaussianKernel(s));}
-    function showKernels(parent,l,p){let n=l.fn.name,Gx=[[-1,0,1],[-2,0,2],[-1,0,1]],Gy=[[-1,-2,-1],[0,0,0],[1,2,1]],L=[[0,1,0],[1,-4,1],[0,1,0]];if(n==='boxFilter'){let k=2*p.r+1;mat(parent,`Box kernel ${k} × ${k}`,Array.from({length:k},()=>Array(k).fill(1/k**2)));}if(n==='gaussianFilter'||n==='sharpen'||n==='canny'||n==='logEdges'){let s=p.sigma,k=matrixG(s);mat(parent,`Gaussian weights (${k.length} × ${k.length}, rounded)`,k);if(n==='sharpen')mat(parent,'Effective sharpening kernel',k.map((r,y)=>r.map((v,x)=>(x===k.length>>1&&y===k.length>>1?1+p.amount:0)-p.amount*v)));}if(['derivatives','canny','harris','siftDemo'].includes(n)){mat(parent,'Sobel Gx',Gx);mat(parent,'Sobel Gy',Gy);}if(n==='logEdges')mat(parent,'Laplacian',L);if(n==='kernelLab'){let k={'Horizontal derivative':[[-1,0,1],[-1,0,1],[-1,0,1]],'Shift right':[[0,0,0],[1,0,0],[0,0,0]],'Emboss':[[-2,-1,0],[-1,1,1],[0,1,2]],'Laplacian':L}[p.k];mat(parent,'Original kernel',k);mat(parent,'Applied kernel',p.op==='Convolution'?k.slice().reverse().map(r=>r.slice().reverse()):k);}if(n==='medianFilter')mat(parent,'Neighborhood (not weighted)',Array.from({length:2*p.r+1},()=>Array(2*p.r+1).fill(1)));if(['gaussPyrLab','lapPyrLab','pyramidBlend'].includes(n))mat(parent,'REDUCE kernel',outer([1/16,4/16,6/16,4/16,1/16]));if(n==='dog'){mat(parent,'Narrow Gaussian',matrixG(p.sigma));mat(parent,'Wide Gaussian',matrixG(p.sigma*p.ratio));}if(n==='gabor'){let r=Math.ceil(2.5*p.sigma),a=p.angle*Math.PI/180,k=Array.from({length:2*r+1},(_,j)=>Array.from({length:2*r+1},(_,i)=>{let x=i-r,y=j-r;return Math.exp(-(x*x+y*y)/(2*p.sigma**2))*Math.cos(2*Math.PI*(x*Math.cos(a)+y*Math.sin(a))/p.wave)})),m=k.flat().reduce((a,b)=>a+b,0)/k.flat().length;k=k.map(r=>r.map(v=>v-m));let z=k.flat().reduce((a,b)=>a+Math.abs(b),0)||1;mat(parent,'Gabor kernel',k.map(r=>r.map(v=>v/z)));}}
+    function showOriginalKernels(parent,l,p){let n=l.fn.name,Gx=[[-1,0,1],[-2,0,2],[-1,0,1]],Gy=[[-1,-2,-1],[0,0,0],[1,2,1]],L=[[0,1,0],[1,-4,1],[0,1,0]];if(n==='boxFilter'){let k=2*p.r+1;mat(parent,`Box kernel ${k} × ${k}`,Array.from({length:k},()=>Array(k).fill(1/k**2)));}if(n==='gaussianFilter'||n==='sharpen'||n==='canny'||n==='logEdges'){let s=p.sigma,k=matrixG(s);mat(parent,`Gaussian weights (${k.length} × ${k.length}, rounded)`,k);if(n==='sharpen')mat(parent,'Effective sharpening kernel',k.map((r,y)=>r.map((v,x)=>(x===k.length>>1&&y===k.length>>1?1+p.amount:0)-p.amount*v)));}if(['derivatives','canny','harris','siftDemo'].includes(n)){mat(parent,'Sobel Gx',Gx);mat(parent,'Sobel Gy',Gy);}if(n==='logEdges')mat(parent,'Laplacian',L);if(n==='kernelLab'){let k={'Horizontal derivative':[[-1,0,1],[-1,0,1],[-1,0,1]],'Shift right':[[0,0,0],[1,0,0],[0,0,0]],'Emboss':[[-2,-1,0],[-1,1,1],[0,1,2]],'Laplacian':L}[p.k];mat(parent,'Original kernel',k);mat(parent,'Applied kernel',p.op==='Convolution'?k.slice().reverse().map(r=>r.slice().reverse()):k);}if(n==='medianFilter')mat(parent,'Neighborhood (not weighted)',Array.from({length:2*p.r+1},()=>Array(2*p.r+1).fill(1)));if(['gaussPyrLab','lapPyrLab','pyramidBlend'].includes(n))mat(parent,'REDUCE kernel',outer([1/16,4/16,6/16,4/16,1/16]));if(n==='dog'){mat(parent,'Narrow Gaussian',matrixG(p.sigma));mat(parent,'Wide Gaussian',matrixG(p.sigma*p.ratio));}if(n==='gabor'){let r=Math.ceil(2.5*p.sigma),a=p.angle*Math.PI/180,k=Array.from({length:2*r+1},(_,j)=>Array.from({length:2*r+1},(_,i)=>{let x=i-r,y=j-r;return Math.exp(-(x*x+y*y)/(2*p.sigma**2))*Math.cos(2*Math.PI*(x*Math.cos(a)+y*Math.sin(a))/p.wave)})),m=k.flat().reduce((a,b)=>a+b,0)/k.flat().length;k=k.map(r=>r.map(v=>v-m));let z=k.flat().reduce((a,b)=>a+Math.abs(b),0)||1;mat(parent,'Gabor kernel',k.map(r=>r.map(v=>v/z)));}}
+    function showAlignedKernels(parent,l,p) {
+        const n=l.fn.name,Gx=[[-1,0,1],[-2,0,2],[-1,0,1]],Gy=[[-1,-2,-1],[0,0,0],[1,2,1]],L=[[0,1,0],[1,-4,1],[0,1,0]];
+        if(n==='boxFilter'){const k=2*p.r+1;mat(parent,`Box kernel ${k} × ${k}`,Array.from({length:k},()=>Array(k).fill(1/k**2)));}
+        if(n==='gaussianFilter')mat(parent,'Gaussian weights',matrixG(p.sigma));
+        if(n==='sharpen'){const a=p.amount;mat(parent,'Sharpening kernel',[[0,-a,0],[-a,1+4*a,-a],[0,-a,0]]);}
+        if(n==='canny'&&p.sigma>0)mat(parent,'Optional Gaussian weights',matrixG(p.sigma));
+        if(n==='logEdges'){mat(parent,'5 × 5 Gaussian weights',outer(gaussianKernel(p.sigma,2)));mat(parent,'Laplacian',L);}
+        if(['derivatives','canny','harris','siftDemo'].includes(n)){mat(parent,'Sobel Gx',Gx);mat(parent,'Sobel Gy',Gy);}
+        if(n==='kernelLab'){const k={'Horizontal derivative':[[-1,0,1],[-1,0,1],[-1,0,1]],'Shift right':[[0,0,0],[1,0,0],[0,0,0]],'Emboss':[[-2,-1,0],[-1,1,1],[0,1,2]],'Laplacian':L}[p.k];mat(parent,'Original kernel',k);mat(parent,'Applied kernel',p.op==='Convolution'?k.slice().reverse().map(r=>r.slice().reverse()):k);}
+        if(n==='medianFilter')mat(parent,'Neighborhood (not weighted)',Array.from({length:2*p.r+1},()=>Array(2*p.r+1).fill(1)));
+        if(['gaussPyrLab','lapPyrLab'].includes(n))mat(parent,'5 × 5 Gaussian, sigma 1',outer(gaussianKernel(1,2)));
+        if(n==='dog'){mat(parent,'Narrow Gaussian',matrixG(p.sigma));mat(parent,'Wide Gaussian',matrixG(p.sigma*p.ratio));}
+        if(n==='gabor'){
+            const r=Math.ceil(2.5*p.sigma),a=p.angle*Math.PI/180;
+            let k=Array.from({length:2*r+1},(_,j)=>Array.from({length:2*r+1},(_,i)=>{const x=i-r,y=j-r;return Math.exp(-(x*x+y*y)/(2*p.sigma**2))*Math.cos(2*Math.PI*(x*Math.cos(a)+y*Math.sin(a))/p.wave);}));
+            const mean=k.flat().reduce((a,b)=>a+b,0)/k.flat().length;k=k.map(row=>row.map(v=>v-mean));
+            const norm=k.flat().reduce((a,b)=>a+Math.abs(b),0)||1;mat(parent,'Gabor kernel',k.map(row=>row.map(v=>v/norm)));
+        }
+    }
+    function showKernels(parent, lab, params) {
+        if (labs.indexOf(lab) < 19) {
+            showOriginalKernels(parent, lab, params);
+        } else {
+            showAlignedKernels(parent, lab, params);
+        }
+    }
     let patterns={};function pattern(kind){if(patterns[kind])return patterns[kind];let c=document.createElement('canvas');c.width=320;c.height=240;let g=c.getContext('2d');g.fillStyle='#dedbd4';g.fillRect(0,0,320,240);if(kind==='alias'){for(let y=0;y<240;y+=4)for(let x=0;x<320;x+=4){g.fillStyle=((x/4+y/4)%2)?'#222':'#eee';g.fillRect(x,y,4,4);}}else if(kind==='gabor'){for(let y=0;y<240;y++)for(let x=0;x<320;x++){let u=x<160?(y<120?x:(x+y)/Math.SQRT2):(y<120?y:(x-y)/Math.SQRT2),v=Math.round(128+100*Math.cos(2*Math.PI*u/6));g.fillStyle=`rgb(${v},${v},${v})`;g.fillRect(x,y,1,1);}}else if(kind==='blob'){g.fillStyle='#303338';for(let [x,y,r] of [[35,38,4],[100,65,8],[205,75,15],[270,165,24],[80,170,30],[160,135,5]]){g.beginPath();g.arc(x,y,r,0,7);g.fill();}}return patterns[kind]=canvasSource(c);}
     let sharedOverride=false;function defaultSource(l){let n=l.fn.name;if(sharedOverride)return globalSource;if(['derivatives','canny','logEdges','harris','fastCorners','siftDemo','featureMatchDemo','stitchDemo','affine','projective','ransac'].includes(n))return durhamSources[0]||globalSource;if(n==='aliasing')return pattern('alias');if(n==='gabor')return pattern('gabor');if(n==='dog')return pattern('blob');return globalSource;}
     function defaultSecond(l,s){if(['pyramidBlend','hybrid'].includes(l.fn.name))return catSources[1];return null;}
